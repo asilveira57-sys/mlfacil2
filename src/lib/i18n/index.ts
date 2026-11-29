@@ -133,9 +133,11 @@ const resources = {
 };
 
 // Custom language detector order
+// O público é brasileiro: o idioma padrão é sempre português (pt-BR).
+// Só muda se a pessoa escolher outro idioma no seletor (salvo no localStorage).
+// O idioma do navegador não é mais usado, para o site não abrir em inglês.
 const detectionOrder = [
-  'localStorage',      // First check localStorage
-  'navigator',         // Then browser language
+  'localStorage',
 ];
 
 i18n
