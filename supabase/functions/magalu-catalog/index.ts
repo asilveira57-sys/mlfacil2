@@ -6,6 +6,13 @@
 //   set_active {account_id, skus[], active}  desativa (ou reativa) anúncios: PATCH /seller/v1/portfolios/skus/{sku}
 //                           com {active}. A Open API NÃO tem DELETE de SKU (a doc lista só criar, consultar, PUT e PATCH),
 //                           então "excluir" no MKTP Fácil = desativar na Magalu. Até 100 por chamada, 5 em paralelo.
+//   set_price {account_id, itens:[{sku, price, list_price?}]}  PATCH /seller/v1/portfolios/prices/{sku}
+//                           corpo {price, list_price, channel:{id}} em centavos (campos confirmados pela resposta 422 do
+//                           POST em 29/nov). list_price nunca fica abaixo do price. Se o PATCH der 404, tenta POST.
+//   set_stock {account_id, itens:[{sku, quantity}]}  PATCH /seller/v1/portfolios/stocks/{sku}
+//                           corpo {quantity, type:'AVAILABLE', channel:{id}}; 404 → POST.
+//   A Magalu responde 202 (processa depois): o cache é atualizado na hora com o valor enviado.
+// O sync_skus também busca o motivo de bloqueio dos SKUs BLOCKED (GET /skus/{sku}/validation-info).
 // Paths confirmados na loja real em 29/nov: /portfolios/prices e /portfolios/stocks SEM o sku respondem 404.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { chamarMagalu, magaluConfigurada, tokenValido } from '../_shared/magalu.ts';
@@ -29,7 +36,7 @@ async function emLotes<T, R>(itens: T[], n: number, fn: (x: T) => Promise<R>): P
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
-  if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) return json({ fn: 'magalu-catalog', version: 'magalu-catalog-v2' });
+  if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) return json({ fn: 'magalu-catalog', version: 'magalu-catalog-v3' });
   try {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const token = (req.headers.get('Authorization') || '').replace('Bearer ', '');
@@ -43,6 +50,63 @@ Deno.serve(async (req) => {
     if (!conta) return json({ error: 'Loja Magalu não encontrada' }, 404);
     const tk = await tokenValido(supabase, conta);
     if (!tk) return json({ error: 'token_expirado', details: 'A autorização da loja venceu. Conecte a loja de novo.' });
+
+    // Canal padrão da loja: o primeiro canal_id conhecido no cache (todos os SKUs da loja usam o mesmo canal)
+    const canalDe = async (sku: string): Promise<string | null> => {
+      const { data } = await supabase.from('magalu_skus').select('canal_id').eq('magalu_account_id', conta.id).eq('sku', sku).maybeSingle();
+      if (data?.canal_id) return data.canal_id;
+      const { data: q } = await supabase.from('magalu_skus').select('canal_id').eq('magalu_account_id', conta.id).not('canal_id', 'is', null).limit(1).maybeSingle();
+      return q?.canal_id ?? null;
+    };
+    const detalhe = (r: any) => {
+      const det = Array.isArray(r.data?.details) ? r.data.details.map((x: any) => `${x.field}: ${x.message}`).join('; ') : '';
+      return `${r.erro}${det ? ` (${det})` : ''}`;
+    };
+    /** PATCH e, se a Magalu disser que não existe registro (404), cria com POST. */
+    const gravar = async (recurso: 'prices' | 'stocks', sku: string, corpo: any) => {
+      const cod = encodeURIComponent(sku);
+      let r = await chamarMagalu('PATCH', `/seller/v1/portfolios/${recurso}/${cod}`, tk, { body: corpo });
+      if (r.status === 404) r = await chamarMagalu('POST', `/seller/v1/portfolios/${recurso}/${cod}`, tk, { body: corpo });
+      return r;
+    };
+
+    if (action === 'set_price') {
+      const itens: { sku: string; price: number; list_price?: number | null }[] = (body.itens || []).slice(0, 100);
+      if (!itens.length) return json({ error: 'Nenhum preço para alterar' }, 400);
+      const res = await emLotes(itens, 5, async (it) => {
+        const preco = Math.round(Number(it.price) * 100);
+        if (!(preco > 0)) return { sku: it.sku, ok: false, erro: 'Preço inválido' };
+        const de = Math.max(preco, Math.round(Number(it.list_price ?? it.price) * 100));   // "de" nunca menor que o "por"
+        const canal = await canalDe(it.sku);
+        if (!canal) return { sku: it.sku, ok: false, erro: 'Canal da loja desconhecido — sincronize os anúncios' };
+        const r = await gravar('prices', it.sku, { price: preco, list_price: de, channel: { id: canal } });
+        if (!r.ok) return { sku: it.sku, ok: false, erro: detalhe(r) };
+        await supabase.from('magalu_skus').update({ preco: preco / 100, preco_de: de / 100, synced_at: new Date().toISOString() })
+          .eq('magalu_account_id', conta.id).eq('sku', it.sku);
+        return { sku: it.sku, ok: true };
+      });
+      const falhas = res.filter((x) => !x.ok);
+      if (falhas.length) console.error('[magalu-catalog] set_price falhas', JSON.stringify(falhas.slice(0, 5)));
+      return json({ success: falhas.length === 0, ok: res.length - falhas.length, falhas });
+    }
+
+    if (action === 'set_stock') {
+      const itens: { sku: string; quantity: number }[] = (body.itens || []).slice(0, 100);
+      if (!itens.length) return json({ error: 'Nenhum estoque para alterar' }, 400);
+      const res = await emLotes(itens, 5, async (it) => {
+        const qtd = Math.max(0, Math.floor(Number(it.quantity) || 0));
+        const canal = await canalDe(it.sku);
+        if (!canal) return { sku: it.sku, ok: false, erro: 'Canal da loja desconhecido — sincronize os anúncios' };
+        const r = await gravar('stocks', it.sku, { quantity: qtd, type: 'AVAILABLE', channel: { id: canal } });
+        if (!r.ok) return { sku: it.sku, ok: false, erro: detalhe(r) };
+        await supabase.from('magalu_skus').update({ estoque: qtd, synced_at: new Date().toISOString() })
+          .eq('magalu_account_id', conta.id).eq('sku', it.sku);
+        return { sku: it.sku, ok: true };
+      });
+      const falhas = res.filter((x) => !x.ok);
+      if (falhas.length) console.error('[magalu-catalog] set_stock falhas', JSON.stringify(falhas.slice(0, 5)));
+      return json({ success: falhas.length === 0, ok: res.length - falhas.length, falhas });
+    }
 
     if (action === 'set_active') {
       const lista: string[] = (body.skus || []).slice(0, 100);
@@ -90,7 +154,20 @@ Deno.serve(async (req) => {
       const norm = pr?.normalizer || 100;
       const est = e.ok ? (e.data?.results || []).filter((x: any) => !x.type || x.type === 'AVAILABLE')
         .reduce((t: number, x: any) => t + (Number(x.quantity) || 0), 0) : null;
-      return { preco: pr?.price != null ? pr.price / norm : null, preco_de: pr?.list_price != null ? pr.list_price / norm : null, estoque: est };
+      // Motivo do bloqueio (só para BLOCKED): ex. "Não é permitido citar outros marketplaces…" em name/description
+      let bloqueio_motivo: string | null = null, bloqueio_campos: string[] | null = null;
+      if (s.status === 'BLOCKED') {
+        const v = await chamarMagalu('GET', `/seller/v1/portfolios/skus/${cod}/validation-info`, tk);
+        const errs: any[] = v.ok ? (v.data?.errors || []).filter((x: any) => x.approved === false) : [];
+        if (errs.length) {
+          bloqueio_motivo = errs.map((x) => x.message).filter(Boolean).join(' | ') || null;
+          bloqueio_campos = [...new Set(errs.flatMap((x) => (x.rules || []).filter((r: any) => r.approved === false).map((r: any) => String(r.field))))];
+        }
+      }
+      return {
+        preco: pr?.price != null ? pr.price / norm : null, preco_de: pr?.list_price != null ? pr.list_price / norm : null, estoque: est,
+        canal_id: pr?.channel?.id ?? (e.ok ? e.data?.results?.[0]?.channel?.id : null) ?? null, bloqueio_motivo, bloqueio_campos,
+      };
     });
 
     const agora = new Date().toISOString();

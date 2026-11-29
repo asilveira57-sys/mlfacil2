@@ -10,7 +10,8 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { ExternalLink, Loader2, RefreshCw, Ban, RotateCcw } from "lucide-react";
+import { ExternalLink, Loader2, RefreshCw, Ban, RotateCcw, DollarSign, Boxes } from "lucide-react";
+import { PrecoLoteDialog, EstoqueLoteDialog } from "./MagaluAcoesLote";   // fase 2 (29/nov): preço e estoque em lote
 import { toast } from "sonner";
 
 /**
@@ -18,12 +19,13 @@ import { toast } from "sonner";
  * 29/nov (2): ordenação (título, preço, vendidos 12m, estoque), filtro de status, coluna "Vendidos 12m"
  * (soma dos itens de magalu_orders — depende do "Atualizar 12 meses" do Dashboard) e seleção para desativar/reativar.
  * A Open API da Magalu não tem exclusão de SKU: "excluir" aqui = desativar o anúncio na Magalu (reversível).
+ * Fase 2 (29/nov): preço e estoque em lote (MagaluAcoesLote) e motivo do bloqueio embaixo do anúncio bloqueado.
  */
 type Loja = { id: string; tenant_id: string; seller_name: string | null; status: string };
 type Sku = {
   id: string; sku: string; title: string | null; status: string | null; active: boolean | null; brand: string | null;
   ean: string | null; imagem: string | null; url: string | null; preco: number | null; preco_de: number | null;
-  estoque: number | null; synced_at: string;
+  estoque: number | null; synced_at: string; bloqueio_motivo: string | null; bloqueio_campos: string[] | null;
 };
 const BRL = (v: number | null) => (v == null ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
 
@@ -50,14 +52,15 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
   const [sincronizando, setSincronizando] = useState(false);
   const [confirmar, setConfirmar] = useState<null | "desativar" | "reativar">(null);
   const [alterando, setAlterando] = useState(false);
+  const [lote, setLote] = useState<null | "preco" | "estoque">(null);
 
   useEffect(() => { if (!conta && conectadas[0]) setConta(conectadas[0].id); }, [conectadas, conta]);
 
-  const carregar = async () => {
+  const carregar = async (manterSel = false) => {
     if (!conta) return;
     const [{ data }, { data: ped }] = await Promise.all([
       (supabase as any).from("magalu_skus")
-        .select("id, sku, title, status, active, brand, ean, imagem, url, preco, preco_de, estoque, synced_at")
+        .select("id, sku, title, status, active, brand, ean, imagem, url, preco, preco_de, estoque, synced_at, bloqueio_motivo, bloqueio_campos")
         .eq("magalu_account_id", conta).order("title").limit(5000),
       (supabase as any).from("magalu_orders").select("delivery_status, itens")
         .eq("magalu_account_id", conta).gte("purchased_at", new Date(Date.now() - 365 * 86400000).toISOString()).limit(5000),
@@ -69,7 +72,7 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
     }
     setVendidos(v);
     setSkus(data || []);
-    setSel(new Set());
+    if (!manterSel) setSel(new Set());
   };
   useEffect(() => { carregar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [conta]);
 
@@ -206,6 +209,12 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
           </SelectContent>
         </Select>
         <div className="ml-auto flex gap-2">
+          <Button variant="outline" disabled={!sel.size || alterando} onClick={() => setLote("preco")}>
+            <DollarSign className="h-4 w-4 mr-2" />Preço ({sel.size})
+          </Button>
+          <Button variant="outline" disabled={!sel.size || alterando} onClick={() => setLote("estoque")}>
+            <Boxes className="h-4 w-4 mr-2" />Estoque ({sel.size})
+          </Button>
           <Button variant="outline" disabled={!sel.size || alterando} onClick={() => setConfirmar("reativar")}>
             <RotateCcw className="h-4 w-4 mr-2" />Reativar ({sel.size})
           </Button>
@@ -234,6 +243,12 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
                 <div className="flex-1 min-w-[200px]">
                   <p className="text-sm font-medium line-clamp-1">{s.title}</p>
                   <p className="text-xs text-muted-foreground">SKU {s.sku}{s.brand ? ` · ${s.brand}` : ""}{s.ean ? ` · EAN ${s.ean}` : " · sem EAN"}</p>
+                  {s.status === "BLOCKED" && s.bloqueio_motivo && (
+                    <p className="text-xs text-destructive">
+                      Bloqueio: {s.bloqueio_motivo}
+                      {s.bloqueio_campos?.length ? ` (corrigir: ${s.bloqueio_campos.map((c) => ({ name: "título", description: "descrição" } as Record<string, string>)[c] || c).join(", ")})` : ""}
+                    </p>
+                  )}
                 </div>
                 <div className="w-28 text-right text-sm">
                   {s.preco_de && s.preco && s.preco_de > s.preco && <p className="text-xs text-muted-foreground line-through">{BRL(s.preco_de)}</p>}
@@ -251,6 +266,9 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
           {visiveis.length > 500 && <p className="p-3 text-xs text-muted-foreground">Mostrando 500 de {visiveis.length}. Use a busca ou os filtros.</p>}
         </div>
       )}
+
+      <PrecoLoteDialog open={lote === "preco"} onClose={() => setLote(null)} contaId={conta} skus={selecionados} onDone={() => carregar(true)} />
+      <EstoqueLoteDialog open={lote === "estoque"} onClose={() => setLote(null)} contaId={conta} skus={selecionados} onDone={() => carregar(true)} />
 
       <AlertDialog open={!!confirmar} onOpenChange={(o) => !o && !alterando && setConfirmar(null)}>
         <AlertDialogContent>
