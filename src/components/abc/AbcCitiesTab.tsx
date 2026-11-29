@@ -180,7 +180,7 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
         const batch = shipmentIds.slice(i, i + BATCH_SIZE);
         const { data: batchData, error: shipmentsError } = await supabase
           .from("meli_shipments_cache")
-          .select("shipment_id, shipping_state_uf, shipping_city, shipping_neighborhood, receiver_address, shipping_zipcode")
+          .select("shipment_id, shipping_state_uf, shipping_city, municipio, shipping_neighborhood, receiver_address, shipping_zipcode")
           .eq("seller_id", sellerId)
           .in("shipment_id", batch);
 
@@ -248,7 +248,8 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
         if (shipment?.shipping_state_uf) {
           // 29/nov: a UF vinha às vezes como "BR-SP" (shipping-status-sync) e dividia o estado em dois
           uf = normalizarUf(shipment.shipping_state_uf) || "N/D";
-          city = shipment.shipping_city || "N/D";
+          // 29/nov: município oficial (IBGE) resolvido pelo CEP no banco; o ML às vezes manda o distrito como cidade
+          city = shipment.municipio || shipment.shipping_city || "N/D";
           neighborhood = shipment.shipping_neighborhood || "N/D";
         } else {
           const parsed = parseAddress(shipment?.receiver_address || null);

@@ -119,7 +119,9 @@ export function AbcGeographicDetailDrawer({
         shipmentsQuery = shipmentsQuery.in("shipping_state_uf", [location.uf, `BR-${location.uf}`]);
       }
       if (location.city) {
-        shipmentsQuery = shipmentsQuery.eq("shipping_city", location.city);
+        // 29/nov: a aba Cidades agora mostra o município oficial (coluna municipio); envios antigos sem ele usam shipping_city
+        const c = location.city.replace(/"/g, '\\"');
+        shipmentsQuery = shipmentsQuery.or(`municipio.eq."${c}",shipping_city.eq."${c}"`);
       }
       if (location.neighborhood) {
         shipmentsQuery = shipmentsQuery.eq("shipping_neighborhood", location.neighborhood);
