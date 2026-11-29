@@ -9,6 +9,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Plug, RefreshCw, Store, Unplug, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { MagaluPedidos } from "@/components/magalu/MagaluPedidos";   // pedidos e etiquetas (29/nov/2026)
+import { MagaluDashboard } from "@/components/magalu/MagaluDashboard";
+import { MagaluAnuncios } from "@/components/magalu/MagaluAnuncios";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useUserRole } from "@/hooks/useUserRole";
 
 /**
  * Magalu — lojas conectadas (28/nov/2026, beta, ainda sem item no menu). Mesmo molde da tela da Shopee.
@@ -28,6 +32,8 @@ export default function MagaluLojas() {
   const [trocando, setTrocando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "erro"; texto: string } | null>(null);
   const jaTrocou = useRef(false);
+  // Dashboard e Anúncios ficam só para admin enquanto o Alexandre testa na conta dele (29/nov/2026)
+  const { isAdmin } = useUserRole();
 
   const carregar = async () => {
     setCarregando(true);
@@ -99,7 +105,7 @@ export default function MagaluLojas() {
 
   return (
     <PageContainer title="Magalu" subtitle="Conecte suas lojas do Magalu Marketplace ao MKTP Fácil (beta)">
-      <div className="p-4 lg:p-6 space-y-4 max-w-5xl">
+      <div className="p-4 lg:p-6 space-y-4 max-w-6xl">
         {trocando && (
           <Alert><Loader2 className="h-4 w-4 animate-spin" /><AlertDescription>Finalizando a conexão com a Magalu…</AlertDescription></Alert>
         )}
@@ -110,6 +116,13 @@ export default function MagaluLojas() {
           </Alert>
         )}
 
+        <Tabs defaultValue="lojas">
+          <TabsList>
+            <TabsTrigger value="lojas">Lojas e pedidos</TabsTrigger>
+            {isAdmin && <TabsTrigger value="dashboard">Dashboard (teste)</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="anuncios">Anúncios (teste)</TabsTrigger>}
+          </TabsList>
+          <TabsContent value="lojas" className="space-y-4">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2"><Store className="h-5 w-5" /> Lojas Magalu</CardTitle>
@@ -152,6 +165,10 @@ export default function MagaluLojas() {
         </Card>
 
         <MagaluPedidos lojas={lojas} />
+          </TabsContent>
+          {isAdmin && <TabsContent value="dashboard"><MagaluDashboard lojas={lojas} /></TabsContent>}
+          {isAdmin && <TabsContent value="anuncios"><MagaluAnuncios lojas={lojas} /></TabsContent>}
+        </Tabs>
       </div>
     </PageContainer>
   );

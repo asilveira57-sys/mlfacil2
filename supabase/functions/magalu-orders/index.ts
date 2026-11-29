@@ -43,7 +43,7 @@ function linhaEntrega(userId: string, conta: any, o: any, d: any) {
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return json({ fn: 'magalu-orders', version: 'magalu-orders-v1' });
+    return json({ fn: 'magalu-orders', version: 'magalu-orders-v2' });
   }
   try {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -62,7 +62,7 @@ Deno.serve(async (req) => {
 
     switch (action) {
       case 'sync': {
-        const dias = Math.min(Math.max(Number(body.days) || 30, 1), 180);
+        const dias = Math.min(Math.max(Number(body.days) || 30, 1), 366);   // até 12 meses, para o dashboard (29/nov)
         const corte = Date.now() - dias * 86400000;
         const linhas: any[] = [];
         // Mais novos primeiro; para quando passar do corte. A API limita 50 por página e offset de 5.000.
