@@ -8242,6 +8242,98 @@ export type Database = {
         }
         Relationships: []
       }
+      magalu_orders: {
+        Row: {
+          channel_id: string | null
+          comissao: number | null
+          delivery_code: string | null
+          delivery_id: string
+          delivery_status: string | null
+          desconto: number | null
+          etiqueta_gerada_em: string | null
+          frete: number | null
+          id: string
+          itens: Json
+          limite_envio: string | null
+          magalu_account_id: string
+          modalidade: string | null
+          order_code: string
+          order_id: string
+          order_status: string | null
+          prazo_entrega: string | null
+          purchased_at: string | null
+          synced_at: string
+          tenant_id: string
+          total: number | null
+          transportadora: string | null
+          uf_destino: string | null
+          updated_at: string | null
+          user_id: string
+        }
+        Insert: {
+          channel_id?: string | null
+          comissao?: number | null
+          delivery_code?: string | null
+          delivery_id: string
+          delivery_status?: string | null
+          desconto?: number | null
+          etiqueta_gerada_em?: string | null
+          frete?: number | null
+          id?: string
+          itens?: Json
+          limite_envio?: string | null
+          magalu_account_id: string
+          modalidade?: string | null
+          order_code: string
+          order_id: string
+          order_status?: string | null
+          prazo_entrega?: string | null
+          purchased_at?: string | null
+          synced_at?: string
+          tenant_id: string
+          total?: number | null
+          transportadora?: string | null
+          uf_destino?: string | null
+          updated_at?: string | null
+          user_id: string
+        }
+        Update: {
+          channel_id?: string | null
+          comissao?: number | null
+          delivery_code?: string | null
+          delivery_id?: string
+          delivery_status?: string | null
+          desconto?: number | null
+          etiqueta_gerada_em?: string | null
+          frete?: number | null
+          id?: string
+          itens?: Json
+          limite_envio?: string | null
+          magalu_account_id?: string
+          modalidade?: string | null
+          order_code?: string
+          order_id?: string
+          order_status?: string | null
+          prazo_entrega?: string | null
+          purchased_at?: string | null
+          synced_at?: string
+          tenant_id?: string
+          total?: number | null
+          transportadora?: string | null
+          uf_destino?: string | null
+          updated_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "magalu_orders_magalu_account_id_fkey"
+            columns: ["magalu_account_id"]
+            isOneToOne: false
+            referencedRelation: "magalu_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       market_keywords_cache: {
         Row: {
           category_id: string
