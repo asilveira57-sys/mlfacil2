@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { DollarSign, Package, TrendingUp, RefreshCw, Settings, BarChart3, FileSearch, AlertCircle, FileText } from 'lucide-react';
 import { toast } from 'sonner';
-import { CostCatalog } from '@/components/custos/CostCatalog';
+import { CostProdutos } from '@/components/custos/CostProdutos';   // 29/nov: custo por SKU (todas as contas) + Olist exato
 import { CostSettings } from '@/components/custos/CostSettings';
 import { CostOrders } from '@/components/custos/CostOrders';
 import { CostAbcProfit } from '@/components/custos/CostAbcProfit';
@@ -128,7 +128,7 @@ export default function Custos() {
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="mb-6">
             <TabsTrigger value="resumo"><BarChart3 className="h-4 w-4 mr-2" />Resumo</TabsTrigger>
-            <TabsTrigger value="catalogo"><Package className="h-4 w-4 mr-2" />Anúncios</TabsTrigger>
+            <TabsTrigger value="catalogo"><Package className="h-4 w-4 mr-2" />Custo dos produtos</TabsTrigger>
             <TabsTrigger value="pedidos"><DollarSign className="h-4 w-4 mr-2" />Pedidos</TabsTrigger>
             <TabsTrigger value="abc"><TrendingUp className="h-4 w-4 mr-2" />ABC por Lucro</TabsTrigger>
             <TabsTrigger value="diagnostico"><FileSearch className="h-4 w-4 mr-2" />Diagnóstico</TabsTrigger>
@@ -150,7 +150,8 @@ export default function Custos() {
           </TabsContent>
 
           <TabsContent value="catalogo">
-            <CostCatalog sellerId={sellerId || ''} />
+            {/* 29/nov/2026: substitui o catálogo por conta (CostCatalog) — o custo agora é por SKU e vale para todas as contas */}
+            <CostProdutos />
           </TabsContent>
 
           <TabsContent value="pedidos">

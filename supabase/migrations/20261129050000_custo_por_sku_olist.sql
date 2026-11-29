@@ -1,0 +1,23 @@
+-- 29/nov/2026 — Custos, etapa 2. JÁ APLICADO no banco via query_database (este arquivo é o histórico).
+-- Custo por SKU do usuário (todas as contas/marketplaces) com vigência + busca no Olist só por SKU IDÊNTICO.
+--
+-- Tabelas
+--   product_costs        (user_id, sku, cost_value, source olist|manual|planilha|bling|legado:*, vigente_desde, erp_*)
+--   product_cost_atual   view com o custo vigente de cada SKU (security_invoker)
+--   erp_cost_lookup      fila de consulta ao Olist por (user_id, sku): pendente → consultando → importado |
+--                        sem_custo_no_erp | nao_encontrado | erro; company_ids = integrações Olist a tentar, em ordem
+-- Funções
+--   custo_vigente(user, sku, data)        custo válido na data (antes do 1º custo, usa o 1º)
+--   aplicar_custo_sku(user, sku)          espelha no product_cost_catalog (usado pelo cost-engine, por conta) e
+--                                         recalcula cost_items_total dos pedidos já calculados (o gatilho
+--                                         custo_lucro_unico refaz lucro/margem/status)
+--   gatilho product_costs_aplicar          AFTER INSERT em product_costs → aplicar_custo_sku
+--   definir_custos_produto(itens jsonb, origem)   RPC da tela (manual/planilha), grava só se o valor mudou
+--   custos_olist_enfileirar(todos bool)   RPC: SKUs vendidos em 12 meses (sem custo, ou todos) → fila
+--   custos_olist_processar(lote)          cron 'custo-olist' (1/min, 20 SKUs): GET api2/produtos.pesquisa.php,
+--                                         aceita só produto com codigo == SKU; custo = preco_custo, senão
+--                                         preco_custo_medio (NUNCA o preço de venda, como fazia o fetchErpCost)
+--   custos_produtos_lista(dias)            RPC da tela: SKUs vendidos com unidades, vendas, custo, origem, status Olist
+-- Migração: 176 custos > 0 do product_cost_catalog antigo viraram product_costs (source 'legado:…', vigente desde
+-- 2000-01-01) e foram aplicados em 6.130 pedidos.
+-- Definições completas: select pg_get_functiondef('public.<nome>'::regproc);
