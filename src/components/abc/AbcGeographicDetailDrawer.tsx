@@ -115,7 +115,8 @@ export function AbcGeographicDetailDrawer({
         .eq("seller_id", sellerId);
 
       if (location.uf) {
-        shipmentsQuery = shipmentsQuery.eq("shipping_state_uf", location.uf);
+        // 29/nov: linhas antigas gravaram a UF como "BR-SP"; aceita os dois formatos
+        shipmentsQuery = shipmentsQuery.in("shipping_state_uf", [location.uf, `BR-${location.uf}`]);
       }
       if (location.city) {
         shipmentsQuery = shipmentsQuery.eq("shipping_city", location.city);

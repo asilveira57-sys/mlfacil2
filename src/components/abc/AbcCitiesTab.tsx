@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllRows } from "@/lib/supabaseHelpers";
+import { inicioBRT, fimBRT } from "@/hooks/useAbcAnalysis";
+import { normalizarUf, chaveCidade } from "@/lib/enderecoBr";
 import { AbcFilters, AbcConfig } from "@/pages/AbcAnalysis";
 import { AbcTable, AbcItem } from "./AbcTable";
 import { AbcSummaryCards } from "./AbcSummaryCards";
@@ -146,8 +148,9 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
           .from("meli_orders_cache")
           .select("order_id, shipment_id, total_amount, items_count, created_at_meli, order_status")
           .eq("seller_id", sellerId)
-          .gte("created_at_meli", filters.dateFrom || "1970-01-01")
-          .lte("created_at_meli", filters.dateTo ? `${filters.dateTo}T23:59:59` : "2099-12-31")
+          .gte("created_at_meli", inicioBRT(filters.dateFrom))
+          .lte("created_at_meli", fimBRT(filters.dateTo))
+          .order("order_id")   // 29/nov: paginar sem ORDER BY repetia/pulava pedidos entre páginas
       );
 
       // Filter by cancellation status
@@ -211,7 +214,7 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
           "Tocantins": "TO", "Acre": "AC", "Amapá": "AP", "Roraima": "RR",
         };
 
-        const ufCode = stateMap[uf] || uf;
+        const ufCode = stateMap[uf] || normalizarUf(uf) || uf;
         
         return { 
           uf: ufCode.length <= 2 ? ufCode : "N/D", 
@@ -222,6 +225,7 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
 
       // Aggregate by geographic level
       const ufMap = new Map<string, GeographicItem>();
+      const grafiaCidade = new Map<string, string>();
       const flexIds = new Set<string>();
 
       const bump = (list: GeographicItem[], key: string, units: number, revenue: number, flex: boolean): GeographicItem => {
@@ -242,7 +246,8 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
         let uf: string, city: string, neighborhood: string;
 
         if (shipment?.shipping_state_uf) {
-          uf = shipment.shipping_state_uf;
+          // 29/nov: a UF vinha às vezes como "BR-SP" (shipping-status-sync) e dividia o estado em dois
+          uf = normalizarUf(shipment.shipping_state_uf) || "N/D";
           city = shipment.shipping_city || "N/D";
           neighborhood = shipment.shipping_neighborhood || "N/D";
         } else {
@@ -266,7 +271,11 @@ export function AbcCitiesTab({ sellerId, filters, config }: AbcCitiesTabProps) {
         ufItem.units += units;
         ufItem.revenue += revenue;
         if (flex) ufItem.flexOrders += 1;
-        const cityItem = bump(ufItem.children!, city, units, revenue, flex);
+        // 29/nov: agrupa "SÃO PAULO", "Sao Paulo" e "São Paulo" na mesma cidade (chave sem acento/caixa),
+        // exibindo a primeira grafia encontrada (o detalhe da cidade filtra por essa grafia).
+        const chave = `${uf}|${chaveCidade(city)}`;
+        if (!grafiaCidade.has(chave)) grafiaCidade.set(chave, city);
+        const cityItem = bump(ufItem.children!, grafiaCidade.get(chave)!, units, revenue, flex);
         bump(cityItem.children!, neighborhood, units, revenue, flex);
       });
 

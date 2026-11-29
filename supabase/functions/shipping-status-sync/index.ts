@@ -2,6 +2,22 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { ensureFreshToken } from "../_shared/ml-token.ts";
 import { isLabelAvailable } from "../_shared/label-availability.ts";
 
+// UF de 2 letras a partir do estado do ML: state.id vem como "BR-SP"; state.name como "São Paulo" (29/nov/2026)
+const UF_POR_NOME: Record<string, string> = {
+  'acre': 'AC', 'alagoas': 'AL', 'amapa': 'AP', 'amazonas': 'AM', 'bahia': 'BA', 'ceara': 'CE', 'distrito federal': 'DF',
+  'espirito santo': 'ES', 'goias': 'GO', 'maranhao': 'MA', 'mato grosso': 'MT', 'mato grosso do sul': 'MS',
+  'minas gerais': 'MG', 'para': 'PA', 'paraiba': 'PB', 'parana': 'PR', 'pernambuco': 'PE', 'piaui': 'PI',
+  'rio de janeiro': 'RJ', 'rio grande do norte': 'RN', 'rio grande do sul': 'RS', 'rondonia': 'RO', 'roraima': 'RR',
+  'santa catarina': 'SC', 'sao paulo': 'SP', 'sergipe': 'SE', 'tocantins': 'TO',
+};
+function ufDe(state: { id?: string | null; name?: string | null } | null | undefined): string | null {
+  const id = String(state?.id || '').toUpperCase();
+  if (/^BR-[A-Z]{2}$/.test(id)) return id.slice(3);
+  const nome = String(state?.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  if (UF_POR_NOME[nome]) return UF_POR_NOME[nome];
+  return /^[A-Za-z]{2}$/.test(nome) ? nome.toUpperCase() : null;
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -270,13 +286,16 @@ async function seedMissingShipments(
         shipment_substatus: data.substatus || null,
         tracking_number: data.tracking_number || null,
         receiver_name: receiverAddress.receiver_name || null,
-        receiver_address: receiverAddress || null,
+        // 29/nov/2026: antes gravava o JSON inteiro do endereço (com nome e telefone do comprador) e a UF como "BR-SP".
+        // Isso dividia a Curva ABC por estado em "SP" e "BR-SP". Agora grava no mesmo formato texto das outras syncs.
+        receiver_address: [receiverAddress.address_line, receiverAddress.city?.name, receiverAddress.state?.name, receiverAddress.zip_code]
+          .filter(Boolean).join(', ') || null,
         logistic_type: data.logistic_type || null,
         label_available: labelAvailable,
-        shipping_state_uf: receiverAddress.state?.id || receiverAddress.state?.name || null,
+        shipping_state_uf: ufDe(receiverAddress.state),
         shipping_city: receiverAddress.city?.name || null,
         shipping_neighborhood: receiverAddress.neighborhood?.name || null,
-        shipping_zipcode: receiverAddress.zip_code || null,
+        shipping_zipcode: receiverAddress.zip_code ? String(receiverAddress.zip_code).replace(/\D/g, '') : null,
         estimated_handling_limit: estimatedHandlingLimit,
         estimated_schedule_limit: estimatedScheduleLimit,
         last_sync_at: new Date().toISOString(),

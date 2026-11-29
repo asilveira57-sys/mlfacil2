@@ -13,6 +13,7 @@ import {
 import { ExternalLink, Loader2, RefreshCw, Ban, RotateCcw, DollarSign, Boxes } from "lucide-react";
 import { PrecoLoteDialog, EstoqueLoteDialog } from "./MagaluAcoesLote";   // fase 2 (29/nov): preço e estoque em lote
 import { toast } from "sonner";
+import { fetchAllRows } from "@/lib/supabaseHelpers";
 
 /**
  * Anúncios Magalu (29/nov/2026, beta — só admin). Lê magalu_skus; "Sincronizar" chama magalu-catalog sync_skus.
@@ -58,12 +59,13 @@ export function MagaluAnuncios({ lojas }: { lojas: Loja[] }) {
 
   const carregar = async (manterSel = false) => {
     if (!conta) return;
-    const [{ data }, { data: ped }] = await Promise.all([
-      (supabase as any).from("magalu_skus")
+    // 29/nov: paginado e ordenado (o Supabase corta em 1.000 linhas; a loja já tem 622 SKUs)
+    const [data, ped] = await Promise.all([
+      fetchAllRows<Sku>((supabase as any).from("magalu_skus")
         .select("id, sku, title, status, active, brand, ean, imagem, url, preco, preco_de, estoque, synced_at, bloqueio_motivo, bloqueio_campos")
-        .eq("magalu_account_id", conta).order("title").limit(5000),
-      (supabase as any).from("magalu_orders").select("delivery_status, itens")
-        .eq("magalu_account_id", conta).gte("purchased_at", new Date(Date.now() - 365 * 86400000).toISOString()).limit(5000),
+        .eq("magalu_account_id", conta).order("title").order("sku")),
+      fetchAllRows<any>((supabase as any).from("magalu_orders").select("delivery_status, itens")
+        .eq("magalu_account_id", conta).gte("purchased_at", new Date(Date.now() - 365 * 86400000).toISOString()).order("delivery_id")),
     ]);
     const v = new Map<string, number>();
     for (const p of ped || []) {

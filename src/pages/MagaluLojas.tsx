@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { MagaluPedidos } from "@/components/magalu/MagaluPedidos";   // pedidos e etiquetas (29/nov/2026)
 import { MagaluDashboard } from "@/components/magalu/MagaluDashboard";
 import { MagaluAnuncios } from "@/components/magalu/MagaluAnuncios";
+import { MagaluRelatorios } from "@/components/magalu/MagaluRelatorios";   // fase 3 (29/nov)
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUserRole } from "@/hooks/useUserRole";
 
@@ -121,6 +122,7 @@ export default function MagaluLojas() {
             <TabsTrigger value="lojas">Lojas e pedidos</TabsTrigger>
             {isAdmin && <TabsTrigger value="dashboard">Dashboard (teste)</TabsTrigger>}
             {isAdmin && <TabsTrigger value="anuncios">Anúncios (teste)</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="relatorios">Relatórios (teste)</TabsTrigger>}
           </TabsList>
           <TabsContent value="lojas" className="space-y-4">
         <Card>
@@ -168,6 +170,7 @@ export default function MagaluLojas() {
           </TabsContent>
           {isAdmin && <TabsContent value="dashboard"><MagaluDashboard lojas={lojas} /></TabsContent>}
           {isAdmin && <TabsContent value="anuncios"><MagaluAnuncios lojas={lojas} /></TabsContent>}
+          {isAdmin && <TabsContent value="relatorios"><MagaluRelatorios lojas={lojas} /></TabsContent>}
         </Tabs>
       </div>
     </PageContainer>

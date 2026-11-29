@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllRows } from "@/lib/supabaseHelpers";
 import { AbcFilters, AbcConfig } from "@/pages/AbcAnalysis";
 import { AbcItem } from "@/components/abc/AbcTable";
 
@@ -69,6 +70,28 @@ function classifyItems(
   });
 }
 
+
+// 29/nov/2026 — correções da Curva ABC (ver claude/curva-abc-diagnostico-29nov.md):
+// 1) as consultas não paginavam: o Supabase devolve no máximo 1.000 linhas, então períodos com mais de 1.000 pedidos
+//    (ou itens) saíam cortados. Agora usa fetchAllRows com ORDER BY (paginar sem ordem repete/pula linhas).
+// 2) os itens eram buscados com um .in() de todos os pedidos de uma vez (URL gigante): agora em blocos de 300.
+// 3) as datas eram comparadas em UTC: o dia escolhido começava às 21h do dia anterior (horário de Brasília).
+export const inicioBRT = (d?: string) => (d ? `${d}T00:00:00-03:00` : "1970-01-01T00:00:00Z");
+export const fimBRT = (d?: string) => (d ? `${d}T23:59:59.999-03:00` : "2099-12-31T23:59:59Z");
+async function itensDosPedidos(sellerId: string, orderIds: string[]) {
+  const out: any[] = [];
+  for (let i = 0; i < orderIds.length; i += 300) {
+    const bloco = orderIds.slice(i, i + 300);
+    const rows = await fetchAllRows<any>(
+      supabase.from("meli_order_items_cache")
+        .select("product_key, title, title_short, sku, quantity, unit_price, order_id")
+        .eq("seller_id", sellerId).in("order_id", bloco).order("order_id").order("product_key")
+    );
+    out.push(...rows);
+  }
+  return out;
+}
+
 export function useAbcAnalysis({
   sellerId,
   filters,
@@ -111,14 +134,15 @@ export function useAbcAnalysis({
 
       if (type === "products") {
         // Fetch products ABC data
-        const { data: ordersData, error: ordersError } = await supabase
-          .from("meli_orders_cache")
-          .select("order_id, total_amount, created_at_meli, order_status")
-          .eq("seller_id", sellerId)
-          .gte("created_at_meli", filters.dateFrom || "1970-01-01")
-          .lte("created_at_meli", filters.dateTo ? `${filters.dateTo}T23:59:59` : "2099-12-31");
-
-        if (ordersError) throw ordersError;
+        const ordersData = await fetchAllRows<{ order_id: string; total_amount: number; created_at_meli: string; order_status: string | null }>(
+          supabase
+            .from("meli_orders_cache")
+            .select("order_id, total_amount, created_at_meli, order_status")
+            .eq("seller_id", sellerId)
+            .gte("created_at_meli", inicioBRT(filters.dateFrom))
+            .lte("created_at_meli", fimBRT(filters.dateTo))
+            .order("order_id")
+        );
 
         // Filter by status
         const filteredOrders = ordersData?.filter(o => {
@@ -139,13 +163,7 @@ export function useAbcAnalysis({
           return;
         }
 
-        const { data: itemsData, error: itemsError } = await supabase
-          .from("meli_order_items_cache")
-          .select("product_key, title, title_short, sku, quantity, unit_price, order_id")
-          .eq("seller_id", sellerId)
-          .in("order_id", orderIds);
-
-        if (itemsError) throw itemsError;
+        const itemsData = await itensDosPedidos(sellerId, orderIds);
 
         // Aggregate by product_key
         const productMap = new Map<string, {
@@ -202,14 +220,15 @@ export function useAbcAnalysis({
 
       } else if (type === "customers") {
         // Fetch customers ABC data
-        const { data: ordersData, error: ordersError } = await supabase
-          .from("meli_orders_cache")
-          .select("order_id, buyer_nickname, buyer_name, total_amount, items_count, created_at_meli, order_status")
-          .eq("seller_id", sellerId)
-          .gte("created_at_meli", filters.dateFrom || "1970-01-01")
-          .lte("created_at_meli", filters.dateTo ? `${filters.dateTo}T23:59:59` : "2099-12-31");
-
-        if (ordersError) throw ordersError;
+        const ordersData = await fetchAllRows<{ order_id: string; buyer_nickname: string | null; buyer_name: string | null; total_amount: number; items_count: number | null; created_at_meli: string; order_status: string | null }>(
+          supabase
+            .from("meli_orders_cache")
+            .select("order_id, buyer_nickname, buyer_name, total_amount, items_count, created_at_meli, order_status")
+            .eq("seller_id", sellerId)
+            .gte("created_at_meli", inicioBRT(filters.dateFrom))
+            .lte("created_at_meli", fimBRT(filters.dateTo))
+            .order("order_id")
+        );
 
         // Filter by status
         const filteredOrders = ordersData?.filter(o => {

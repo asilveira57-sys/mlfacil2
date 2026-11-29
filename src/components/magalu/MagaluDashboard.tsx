@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Loader2, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
+import { fetchAllRows } from "@/lib/supabaseHelpers";
 
 /**
  * Dashboard de vendas Magalu (29/nov/2026, beta — só admin até o Alexandre aprovar).
@@ -32,10 +33,11 @@ export function MagaluDashboard({ lojas }: { lojas: Loja[] }) {
 
   const carregar = async () => {
     if (!conta) return;
-    const { data } = await (supabase as any).from("magalu_orders")
+    // 29/nov: paginado (o Supabase corta em 1.000 linhas) e ordenado, como corrigido na Curva ABC do ML
+    const data = await fetchAllRows<Linha>((supabase as any).from("magalu_orders")
       .select("order_code, delivery_status, purchased_at, total, frete, desconto, comissao, itens")
       .eq("magalu_account_id", conta).gte("purchased_at", new Date(Date.now() - 366 * 86400000).toISOString())
-      .order("purchased_at", { ascending: false }).limit(5000);
+      .order("purchased_at", { ascending: false }).order("delivery_id"));
     setLinhas(data || []);
   };
   useEffect(() => { carregar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [conta]);
