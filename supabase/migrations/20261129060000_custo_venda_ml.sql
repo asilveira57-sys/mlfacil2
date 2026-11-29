@@ -1,0 +1,16 @@
+-- 29/nov/2026 — Custos, etapa 3. JÁ APLICADO no banco via query_database (este arquivo é o histórico).
+-- Comissão e frete de cada venda do ML gravados sozinhos, sem esperar a fatura e sem edge function nova.
+--
+-- meli_order_items_cache: + sale_fee (comissão por unidade, order_items[].sale_fee) e listing_type_id
+-- ml_custo_venda_fila (seller_id, order_id, shipment_id, status pendente|consultando|ok|erro, req_pedido, req_frete…)
+-- gatilho ml_custo_venda_enfileirar (AFTER INSERT/UPDATE OF order_status em meli_orders_cache): pedido 'paid' entra na fila
+-- ml_custo_venda_processar(lote) — cron 'custo-venda-ml' (1/min, 30 pedidos):
+--   GET /orders/{id} (comissão = Σ sale_fee × quantidade) e GET /shipments/{id}/costs (frete do vendedor = Σ senders[].cost),
+--   com o access_token da conta (só contas com token válido; 401/403 volta para a fila e espera a renovação);
+--   custo dos produtos = Σ quantidade × custo_vigente(sku, data do pedido); impostos = tax_configuration da empresa da conta
+--   (+ DIFAL quando o destino é outro estado); grava order_cost_breakdown_cache com fee_ml_source 'estimado'.
+--   Se a fatura (billing) já conciliou o pedido, a estimativa NÃO sobrescreve comissão e frete.
+--   O gatilho custo_lucro_unico (etapa 1) fecha a conta do lucro.
+-- custos_lucro(de, ate, seller) — RPC da tela Lucro: totais, por mês, por produto (comissão/frete/impostos rateados
+--   pelo valor do item), situação da fila.
+-- Backfill inicial: pedidos pagos dos últimos 120 dias do Alexandre (1.590).

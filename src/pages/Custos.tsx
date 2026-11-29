@@ -7,7 +7,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { DollarSign, Package, TrendingUp, RefreshCw, Settings, BarChart3, FileSearch, AlertCircle, FileText } from 'lucide-react';
 import { toast } from 'sonner';
-import { CostProdutos } from '@/components/custos/CostProdutos';   // 29/nov: custo por SKU (todas as contas) + Olist exato
+import { CostProdutos } from '@/components/custos/CostProdutos';
+import { CostLucro } from '@/components/custos/CostLucro';   // 29/nov: etapa 3 — tela única de lucro
+import { useUserRole } from '@/hooks/useUserRole';   // 29/nov: custo por SKU (todas as contas) + Olist exato
 import { CostSettings } from '@/components/custos/CostSettings';
 import { CostOrders } from '@/components/custos/CostOrders';
 import { CostAbcProfit } from '@/components/custos/CostAbcProfit';
@@ -29,7 +31,9 @@ import { FeedbackPromptCard } from '@/components/feedback';
 export default function Custos() {
   const navigate = useNavigate();
   const { sellerId, loading: accountsLoading, initialized } = useActiveAccount();
-  const [activeTab, setActiveTab] = useState('resumo');
+  // 29/nov/2026: 3 telas para o usuário (Lucro, Custo dos produtos, Configurações); as antigas ficam só para admin
+  const [activeTab, setActiveTab] = useState('lucro');
+  const { isAdmin } = useUserRole();
   const feedback = useModuleFeedbackIntegration('precificacao-custos');
   const [dateRange, setDateRange] = useState<DateRange>(getDefaultDateRange);
   
@@ -127,14 +131,19 @@ export default function Custos() {
       <main className="container mx-auto px-4 py-6">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="mb-6">
-            <TabsTrigger value="resumo"><BarChart3 className="h-4 w-4 mr-2" />Resumo</TabsTrigger>
+            <TabsTrigger value="lucro"><TrendingUp className="h-4 w-4 mr-2" />Lucro</TabsTrigger>
             <TabsTrigger value="catalogo"><Package className="h-4 w-4 mr-2" />Custo dos produtos</TabsTrigger>
-            <TabsTrigger value="pedidos"><DollarSign className="h-4 w-4 mr-2" />Pedidos</TabsTrigger>
-            <TabsTrigger value="abc"><TrendingUp className="h-4 w-4 mr-2" />ABC por Lucro</TabsTrigger>
-            <TabsTrigger value="diagnostico"><FileSearch className="h-4 w-4 mr-2" />Diagnóstico</TabsTrigger>
             <TabsTrigger value="config"><Settings className="h-4 w-4 mr-2" />Configurações</TabsTrigger>
-            <TabsTrigger value="logs"><FileText className="h-4 w-4 mr-2" />Logs</TabsTrigger>
+            {isAdmin && <TabsTrigger value="resumo"><BarChart3 className="h-4 w-4 mr-2" />Resumo (antigo)</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="pedidos"><DollarSign className="h-4 w-4 mr-2" />Pedidos (antigo)</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="abc"><TrendingUp className="h-4 w-4 mr-2" />ABC (antigo)</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="diagnostico"><FileSearch className="h-4 w-4 mr-2" />Diagnóstico</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="logs"><FileText className="h-4 w-4 mr-2" />Logs</TabsTrigger>}
           </TabsList>
+
+          <TabsContent value="lucro">
+            <CostLucro />
+          </TabsContent>
 
           <TabsContent value="resumo">
             <div className="mb-5">
