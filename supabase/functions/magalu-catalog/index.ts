@@ -3,6 +3,9 @@
 //   sync_skus {account_id}  lista os SKUs (GET /seller/v1/portfolios/skus, 100 por página) e busca preço e estoque
 //                           de cada um (GET /portfolios/prices/{sku} e /portfolios/stocks/{sku}, 10 em paralelo).
 //                           Grava em magalu_skus. Valores da API em centavos (normalizer) viram reais.
+//   set_active {account_id, skus[], active}  desativa (ou reativa) anúncios: PATCH /seller/v1/portfolios/skus/{sku}
+//                           com {active}. A Open API NÃO tem DELETE de SKU (a doc lista só criar, consultar, PUT e PATCH),
+//                           então "excluir" no MKTP Fácil = desativar na Magalu. Até 100 por chamada, 5 em paralelo.
 // Paths confirmados na loja real em 29/nov: /portfolios/prices e /portfolios/stocks SEM o sku respondem 404.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { chamarMagalu, magaluConfigurada, tokenValido } from '../_shared/magalu.ts';
@@ -26,7 +29,7 @@ async function emLotes<T, R>(itens: T[], n: number, fn: (x: T) => Promise<R>): P
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
-  if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) return json({ fn: 'magalu-catalog', version: 'magalu-catalog-v1' });
+  if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) return json({ fn: 'magalu-catalog', version: 'magalu-catalog-v2' });
   try {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const token = (req.headers.get('Authorization') || '').replace('Bearer ', '');
@@ -41,6 +44,29 @@ Deno.serve(async (req) => {
     const tk = await tokenValido(supabase, conta);
     if (!tk) return json({ error: 'token_expirado', details: 'A autorização da loja venceu. Conecte a loja de novo.' });
 
+    if (action === 'set_active') {
+      const lista: string[] = (body.skus || []).slice(0, 100);
+      const ativo = body.active === true;
+      if (!lista.length) return json({ error: 'Selecione ao menos um anúncio' }, 400);
+      const resultados = await emLotes(lista, 5, async (sku) => {
+        const cod = encodeURIComponent(sku);
+        const r = await chamarMagalu('PATCH', `/seller/v1/portfolios/skus/${cod}`, tk, { body: { active: ativo } });
+        if (!r.ok) {
+          const det = Array.isArray(r.data?.details) ? r.data.details.map((x: any) => `${x.field}: ${x.message}`).join('; ') : '';
+          return { sku, ok: false, erro: `${r.erro}${det ? ` (${det})` : ''}` };
+        }
+        // Relê o SKU para gravar o estado real que a Magalu devolveu
+        const g = await chamarMagalu('GET', `/seller/v1/portfolios/skus/${cod}`, tk);
+        await supabase.from('magalu_skus').update({
+          active: g.ok ? (g.data?.active ?? ativo) : ativo, status: g.ok ? (g.data?.status ?? null) : undefined,
+          synced_at: new Date().toISOString(),
+        }).eq('magalu_account_id', conta.id).eq('sku', sku);
+        return { sku, ok: true, active: g.ok ? g.data?.active : ativo };
+      });
+      const falhas = resultados.filter((x) => !x.ok);
+      if (falhas.length) console.error('[magalu-catalog] set_active falhas', JSON.stringify(falhas.slice(0, 5)));
+      return json({ success: falhas.length === 0, ok: resultados.length - falhas.length, falhas });
+    }
     if (action !== 'sync_skus') return json({ error: `Ação desconhecida: ${action}` }, 400);
 
     // 1) SKUs, 100 por página
