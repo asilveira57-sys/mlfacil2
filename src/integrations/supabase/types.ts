@@ -8334,6 +8334,74 @@ export type Database = {
           },
         ]
       }
+      magalu_skus: {
+        Row: {
+          active: boolean | null
+          brand: string | null
+          ean: string | null
+          estoque: number | null
+          group_id: string | null
+          id: string
+          imagem: string | null
+          magalu_account_id: string
+          preco: number | null
+          preco_de: number | null
+          sku: string
+          status: string | null
+          synced_at: string
+          title: string | null
+          updated_at_magalu: string | null
+          url: string | null
+          user_id: string
+        }
+        Insert: {
+          active?: boolean | null
+          brand?: string | null
+          ean?: string | null
+          estoque?: number | null
+          group_id?: string | null
+          id?: string
+          imagem?: string | null
+          magalu_account_id: string
+          preco?: number | null
+          preco_de?: number | null
+          sku: string
+          status?: string | null
+          synced_at?: string
+          title?: string | null
+          updated_at_magalu?: string | null
+          url?: string | null
+          user_id: string
+        }
+        Update: {
+          active?: boolean | null
+          brand?: string | null
+          ean?: string | null
+          estoque?: number | null
+          group_id?: string | null
+          id?: string
+          imagem?: string | null
+          magalu_account_id?: string
+          preco?: number | null
+          preco_de?: number | null
+          sku?: string
+          status?: string | null
+          synced_at?: string
+          title?: string | null
+          updated_at_magalu?: string | null
+          url?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "magalu_skus_magalu_account_id_fkey"
+            columns: ["magalu_account_id"]
+            isOneToOne: false
+            referencedRelation: "magalu_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       market_keywords_cache: {
         Row: {
           category_id: string
