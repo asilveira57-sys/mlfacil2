@@ -152,3 +152,16 @@ export async function fetchWithBatchedIn<T>(
   
   return allResults;
 }
+
+/**
+ * 29/nov/2026 — busca com uma lista grande de ids sem estourar o tamanho da URL nem o corte de 1.000 linhas:
+ * divide os ids em blocos e pagina cada bloco (a montagem da consulta deve incluir um ORDER BY).
+ * @example buscarEmBlocos(orderIds, (lote) => supabase.from('x').select('*').in('order_id', lote).order('order_id'))
+ */
+export async function buscarEmBlocos<T>(ids: string[], montar: (lote: string[]) => any, tamanho = 300): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += tamanho) {
+    out.push(...(await fetchAllRows<T>(montar(ids.slice(i, i + tamanho)))));
+  }
+  return out;
+}

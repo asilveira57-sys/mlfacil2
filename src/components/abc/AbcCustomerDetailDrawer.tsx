@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllRows, buscarEmBlocos } from "@/lib/supabaseHelpers";   // 29/nov: sem corte de 1.000 linhas
+import { inicioBRT, fimBRT } from "@/hooks/useAbcAnalysis";
 import {
   Dialog,
   DialogContent,
@@ -100,15 +102,13 @@ export function AbcCustomerDetailDrawer({
         .neq("order_status", "cancelled");
 
       if (dateFrom) {
-        ordersQuery = ordersQuery.gte("created_at_meli", dateFrom);
+        ordersQuery = ordersQuery.gte("created_at_meli", inicioBRT(dateFrom));   // 29/nov: horário de Brasília
       }
       if (dateTo) {
-        ordersQuery = ordersQuery.lte("created_at_meli", dateTo + "T23:59:59");
+        ordersQuery = ordersQuery.lte("created_at_meli", fimBRT(dateTo));
       }
 
-      const { data: ordersData, error: ordersError } = await ordersQuery;
-
-      if (ordersError) throw ordersError;
+      const ordersData = await fetchAllRows<any>(ordersQuery.order("order_id"));
 
       if (!ordersData || ordersData.length === 0) {
         setOrders([]);
@@ -128,13 +128,11 @@ export function AbcCustomerDetailDrawer({
 
       const orderIds = ordersData.map((o) => o.order_id);
 
-      const { data: itemsData, error: itemsError } = await supabase
+      const itemsData = await buscarEmBlocos<any>(orderIds, (lote) => supabase
         .from("meli_order_items_cache")
         .select("product_key, title, title_short, sku, item_id, order_id, quantity, unit_price")
         .eq("seller_id", sellerId)
-        .in("order_id", orderIds);
-
-      if (itemsError) throw itemsError;
+        .in("order_id", lote).order("order_id").order("item_id"));
 
       const productMap = new Map<string, ProductData>();
       const orderSet = new Set<string>();

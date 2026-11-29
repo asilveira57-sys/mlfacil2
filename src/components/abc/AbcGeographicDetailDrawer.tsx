@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllRows, buscarEmBlocos } from "@/lib/supabaseHelpers";   // 29/nov: sem corte de 1.000 linhas
+import { inicioBRT, fimBRT } from "@/hooks/useAbcAnalysis";
 import {
   Dialog,
   DialogContent,
@@ -127,9 +129,7 @@ export function AbcGeographicDetailDrawer({
         shipmentsQuery = shipmentsQuery.eq("shipping_neighborhood", location.neighborhood);
       }
 
-      const { data: shipments, error: shipmentsError } = await shipmentsQuery;
-
-      if (shipmentsError) throw shipmentsError;
+      const shipments = await fetchAllRows<{ order_id: string; shipment_id: string }>(shipmentsQuery.order("shipment_id"));
 
       if (!shipments || shipments.length === 0) {
         setProducts([]);
@@ -142,23 +142,24 @@ export function AbcGeographicDetailDrawer({
 
       const orderIds = [...new Set(shipments.map((s) => s.order_id))];
 
+      const montarPedidos = (lote: string[]) => {
       let ordersQuery = supabase
         .from("meli_orders_cache")
         .select("order_id, created_at_meli, total_amount, buyer_nickname, buyer_name, items_count, order_status")
         .eq("seller_id", sellerId)
-        .in("order_id", orderIds)
+        .in("order_id", lote)
         .neq("order_status", "cancelled");
 
       if (dateFrom) {
-        ordersQuery = ordersQuery.gte("created_at_meli", dateFrom);
+        ordersQuery = ordersQuery.gte("created_at_meli", inicioBRT(dateFrom));   // 29/nov: horário de Brasília
       }
       if (dateTo) {
-        ordersQuery = ordersQuery.lte("created_at_meli", dateTo + "T23:59:59");
+        ordersQuery = ordersQuery.lte("created_at_meli", fimBRT(dateTo));
       }
 
-      const { data: ordersData, error: ordersError } = await ordersQuery;
-
-      if (ordersError) throw ordersError;
+      return ordersQuery.order("order_id");
+      };
+      const ordersData = await buscarEmBlocos<any>(orderIds, montarPedidos);
 
       if (!ordersData || ordersData.length === 0) {
         setProducts([]);
@@ -171,13 +172,11 @@ export function AbcGeographicDetailDrawer({
 
       const validOrderIds = ordersData.map((o) => o.order_id);
 
-      const { data: itemsData, error: itemsError } = await supabase
+      const itemsData = await buscarEmBlocos<any>(validOrderIds, (lote) => supabase
         .from("meli_order_items_cache")
         .select("product_key, title, title_short, sku, item_id, quantity, unit_price, thumbnail")
         .eq("seller_id", sellerId)
-        .in("order_id", validOrderIds);
-
-      if (itemsError) throw itemsError;
+        .in("order_id", lote).order("order_id").order("item_id"));
 
       const productMap = new Map<string, ProductData>();
       for (const item of itemsData || []) {

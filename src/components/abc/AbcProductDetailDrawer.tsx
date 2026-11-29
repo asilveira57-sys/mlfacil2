@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllRows, buscarEmBlocos } from "@/lib/supabaseHelpers";   // 29/nov: sem corte de 1.000 linhas
+import { inicioBRT, fimBRT } from "@/hooks/useAbcAnalysis";
 import {
   Dialog,
   DialogContent,
@@ -112,20 +114,14 @@ export function AbcProductDetailDrawer({
           .eq("product_key", productKey);
       }
 
-      let { data: items, error: itemsError } = await query;
-
-      if (itemsError) throw itemsError;
+      let items: any[] | null = await fetchAllRows<any>(query.order("order_id"));
 
       if ((!items || items.length === 0) && !isLikelyTitle) {
-        const { data: fallbackItems, error: fallbackError } = await supabase
+        items = await fetchAllRows<any>(supabase
           .from("meli_order_items_cache")
           .select(`order_id, quantity, unit_price, created_at_meli`)
           .eq("seller_id", sellerId)
-          .eq("title_short", productKey);
-        
-        if (!fallbackError) {
-          items = fallbackItems;
-        }
+          .eq("title_short", productKey).order("order_id"));
       }
 
       if (!items || items.length === 0) {
@@ -138,23 +134,24 @@ export function AbcProductDetailDrawer({
 
       const orderIds = [...new Set(items.map((i) => i.order_id))] as string[];
 
+      const montarPedidos = (lote: string[]) => {
       let ordersQuery = supabase
         .from("meli_orders_cache")
         .select("order_id, created_at_meli, total_amount, order_status, buyer_nickname, buyer_name")
         .eq("seller_id", sellerId)
-        .in("order_id", orderIds)
+        .in("order_id", lote)
         .neq("order_status", "cancelled");
 
       if (dateFrom) {
-        ordersQuery = ordersQuery.gte("created_at_meli", dateFrom);
+        ordersQuery = ordersQuery.gte("created_at_meli", inicioBRT(dateFrom));   // 29/nov: horário de Brasília
       }
       if (dateTo) {
-        ordersQuery = ordersQuery.lte("created_at_meli", dateTo + "T23:59:59");
+        ordersQuery = ordersQuery.lte("created_at_meli", fimBRT(dateTo));
       }
 
-      const { data: ordersData, error: ordersError } = await ordersQuery;
-
-      if (ordersError) throw ordersError;
+      return ordersQuery.order("order_id");
+      };
+      const ordersData = await buscarEmBlocos<any>(orderIds, montarPedidos);
 
       const orderMap = new Map(ordersData?.map((o) => [o.order_id, o]) || []);
       const validOrders: OrderData[] = [];
