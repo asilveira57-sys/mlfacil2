@@ -8337,7 +8337,10 @@ export type Database = {
       magalu_skus: {
         Row: {
           active: boolean | null
+          bloqueio_campos: string[] | null
+          bloqueio_motivo: string | null
           brand: string | null
+          canal_id: string | null
           ean: string | null
           estoque: number | null
           group_id: string | null
@@ -8356,7 +8359,10 @@ export type Database = {
         }
         Insert: {
           active?: boolean | null
+          bloqueio_campos?: string[] | null
+          bloqueio_motivo?: string | null
           brand?: string | null
+          canal_id?: string | null
           ean?: string | null
           estoque?: number | null
           group_id?: string | null
@@ -8375,7 +8381,10 @@ export type Database = {
         }
         Update: {
           active?: boolean | null
+          bloqueio_campos?: string[] | null
+          bloqueio_motivo?: string | null
           brand?: string | null
+          canal_id?: string | null
           ean?: string | null
           estoque?: number | null
           group_id?: string | null
