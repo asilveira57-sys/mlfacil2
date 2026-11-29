@@ -25,6 +25,7 @@ interface MlItem {
   id: string;
   title: string;
   price: number;
+  original_price?: number | null; // preenchido quando o anúncio está em promoção (preço cheio)
   status: string;
   variations?: { id: number; price: number; attribute_combinations?: any[] }[];
   sale_terms?: any[];
@@ -89,6 +90,7 @@ export default function AjustePreco() {
   const [applyProgress, setApplyProgress] = useState(0);
   const [applyLogs, setApplyLogs] = useState<LogEntry[]>([]);
   const [applyMode, setApplyMode] = useState<"teste" | "definitivo" | null>(null);
+  const [puladosPromocao, setPuladosPromocao] = useState<MlItem[]>([]);
   const cancelRef = useRef(false);
 
   // Reminder dialog
@@ -172,22 +174,67 @@ export default function AjustePreco() {
   };
   const removeAll = () => setSelectedItems([]);
 
+  // 29/nov: "Adicionar todos os resultados" — percorre TODAS as páginas da busca (modo scan do ML),
+  // não só os 50 da tela. Limite de segurança: 5.000 anúncios.
+  const [addingAll, setAddingAll] = useState(false);
+  const addAllResults = async () => {
+    if (!sellerId) return;
+    setAddingAll(true);
+    try {
+      const todos: MlItem[] = [];
+      let scrollId: string | null = null;
+      for (let pg = 0; pg < 50; pg++) {
+        const { data, error } = await supabase.functions.invoke("ml-price-adjustment", {
+          body: {
+            action: "search_items", sellerId, scan: true, scrollId, limit: 100,
+            query: searchQuery || undefined,
+            categoryId: (filterCategory && filterCategory !== "todas") ? filterCategory : undefined,
+            status: filterStatus === "todos" ? undefined : (filterStatus || undefined),
+          },
+        });
+        if (error || data?.error) throw new Error(data?.error || error?.message);
+        const lote: MlItem[] = data.items || [];
+        todos.push(...lote);
+        scrollId = data.scrollId;
+        if (!lote.length || !scrollId || todos.length >= 5000) break;
+      }
+      setSelectedItems((prev) => {
+        const ja = new Set(prev.map((p) => p.id));
+        return [...prev, ...todos.filter((t) => !ja.has(t.id))];
+      });
+      toast.success(`${todos.length} anúncio(s) adicionados.`);
+    } catch (e: any) {
+      toast.error(e.message || "Erro ao buscar todos");
+    } finally {
+      setAddingAll(false);
+    }
+  };
+
   // ── Price calc ──
+  // 29/nov: o arredondamento agora vai para o final ,90/,99 MAIS PRÓXIMO do valor calculado
+  // (antes usava "para baixo da casa inteira", e 11,04 virava 11,90 = +8% em vez de +0,5%).
+  // E respeita a direção: aumentar nunca fica ≤ preço atual; diminuir nunca fica ≥ preço atual.
   const calcNewPrice = (price: number): number => {
     const factor = tipoAjuste === "aumentar" ? 1 + percentual / 100 : 1 - percentual / 100;
-    let newP = price * factor;
-    if (arredondamento === "90") {
-      newP = Math.floor(newP) + 0.9;
-    } else if (arredondamento === "99") {
-      newP = Math.floor(newP) + 0.99;
-    }
-    return Math.round(newP * 100) / 100;
+    const bruto = price * factor;
+    if (arredondamento === "nenhum") return Math.round(bruto * 100) / 100;
+    const fim = arredondamento === "90" ? 0.9 : 0.99;
+    const cima = Math.floor(bruto) + fim;           // final logo acima (ou igual) dentro da casa
+    const baixo = cima - 1;                          // final da casa anterior
+    let r = Math.abs(cima - bruto) <= Math.abs(bruto - baixo) ? cima : baixo;
+    if (tipoAjuste === "aumentar" && r <= price) r = cima > price ? cima : cima + 1;
+    if (tipoAjuste === "diminuir" && r >= price) r = baixo < price ? baixo : baixo - 1;
+    if (r <= 0) r = Math.round(bruto * 100) / 100;
+    return Math.round(r * 100) / 100;
   };
 
   // ── Preview ──
   const generatePreview = () => {
     if (selectedItems.length === 0) { toast.error("Selecione pelo menos um item"); return; }
-    const rows: PreviewRow[] = selectedItems.map((item) => {
+    // 29/nov: anúncio em promoção fica de fora (o preço exibido é o promocional, não o preço normal)
+    const emPromocao = selectedItems.filter((i) => !!i.original_price);
+    setPuladosPromocao(emPromocao);
+    const rows: PreviewRow[] = selectedItems.filter((i) => !i.original_price).map((item) => {
       const hasVariations = !!item.variations && item.variations.length > 0;
       const hasPxQ = !!item.sale_terms?.some((st: any) => st.id === "PURCHASE_MAX_QUANTITY");
       const oldPrice = item.price;
@@ -202,6 +249,10 @@ export default function AjustePreco() {
       }
       return { item, oldPrice, newPrice, percent: percentual, hasVariations, hasPxQ, variations: variationPreviews };
     });
+    if (rows.length === 0) {
+      toast.warning("Todos os anúncios selecionados estão em promoção — nenhum preço para ajustar agora.");
+      return;
+    }
     setPreviewRows(rows);
     setShowPreview(true);
     setApplyLogs([]);
@@ -255,15 +306,17 @@ export default function AjustePreco() {
           logs.push({ itemId: row.item.id, title: row.item.title, success: true, message: `R$ ${row.oldPrice} → R$ ${row.newPrice}`, responseBody: data.responseBody });
         } else {
           if (data?.status === 429) {
-            const retryAfter = 2000 * (i + 1);
-            logs.push({ itemId: row.item.id, title: row.item.title, success: false, message: `Rate limit (429). Aguardando ${retryAfter / 1000}s...` });
-            await new Promise((r) => setTimeout(r, retryAfter));
-            const { data: retryData } = await supabase.functions.invoke("ml-price-adjustment", { body: payload });
-            if (retryData?.success) {
-              logs[logs.length - 1] = { itemId: row.item.id, title: row.item.title, success: true, message: `R$ ${row.oldPrice} → R$ ${row.newPrice} (retry)` };
-            } else {
-              logs[logs.length - 1].message += ` — Retry falhou: ${retryData?.error || 'unknown'}`;
+            // 29/nov: até 3 novas tentativas com espera crescente (2s, 4s, 8s)
+            logs.push({ itemId: row.item.id, title: row.item.title, success: false, message: `Limite de requisições do ML (429). Tentando de novo...` });
+            let ok = false;
+            for (let t = 1; t <= 3 && !ok; t++) {
+              await new Promise((r) => setTimeout(r, 1000 * 2 ** t));
+              const { data: retryData } = await supabase.functions.invoke("ml-price-adjustment", { body: payload });
+              if (retryData?.success) ok = true;
             }
+            logs[logs.length - 1] = ok
+              ? { itemId: row.item.id, title: row.item.title, success: true, message: `R$ ${row.oldPrice} → R$ ${row.newPrice} (após nova tentativa)` }
+              : { itemId: row.item.id, title: row.item.title, success: false, message: "Limite do ML (429) persistiu após 3 tentativas" };
           } else {
             logs.push({ itemId: row.item.id, title: row.item.title, success: false, message: data?.error || "Erro desconhecido", responseBody: data?.responseBody });
           }
@@ -299,16 +352,24 @@ export default function AjustePreco() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Não autenticado");
       
-      await supabase.from("app_notifications").insert({
+      // 29/nov: o lembrete fica "adiado" até a data escolhida (is_snoozed/snooze_until) e preso à conta ativa.
+      // Antes era gravado com data no futuro e sem conta: aparecia na hora ou sumia do sino.
+      const quando = new Date(reminderDate);
+      quando.setHours(8, 0, 0, 0);
+      const { error } = await supabase.from("app_notifications").insert({
         user_id: user.id,
+        seller_id: sellerId || null,
         title: "Lembrete: Ajuste de Preço",
         category: "task_assigned",
         body: `Lembrete: fazer novo ajuste de preço em lote (último ajuste: ${tipoAjuste === "aumentar" ? "+" : "-"}${percentual}%)`,
         action_url: "/ajuste-preco",
         priority: "normal",
         origin_module: "ajuste_preco",
-        created_at: reminderDate.toISOString(),
-      });
+        is_snoozed: true,
+        snooze_until: quando.toISOString(),
+        snoozed_at: new Date().toISOString(),
+      } as any);
+      if (error) throw error;
       toast.success(`Lembrete agendado para ${format(reminderDate, "dd/MM/yyyy", { locale: ptBR })}`);
       setShowReminderDialog(false);
     } catch (e: any) {
@@ -378,6 +439,11 @@ export default function AjustePreco() {
               <div className="border rounded-lg overflow-hidden">
                 <div className="bg-muted px-3 py-2 text-xs font-medium flex justify-between">
                   <span>Encontrados ({foundItems.length} de {searchTotal})</span>
+                  {searchTotal > foundItems.length && (
+                    <button className="text-primary hover:underline disabled:opacity-50" disabled={addingAll} onClick={addAllResults}>
+                      {addingAll ? "Adicionando..." : `Adicionar todos os ${searchTotal}`}
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-[300px] overflow-auto">
                   {foundItems.length === 0 ? (
@@ -392,6 +458,7 @@ export default function AjustePreco() {
                             <p className="truncate font-medium">{item.title}</p>
                             <p className="text-muted-foreground">{item.id} · {formatCurrency(item.price)}</p>
                           </div>
+                          {item.original_price ? <Badge variant="outline" className="text-[10px] shrink-0 border-amber-500/50 text-amber-600">Promo</Badge> : null}
                           {item.variations && item.variations.length > 0 && <Badge variant="outline" className="text-[10px] shrink-0">Var</Badge>}
                         </div>
                       );
@@ -523,6 +590,15 @@ export default function AjustePreco() {
             </div>
           </CardHeader>
           <CardContent>
+            {puladosPromocao.length > 0 && (
+              <Alert className="mb-4 border-amber-500/50 bg-amber-500/10">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <AlertDescription className="text-xs">
+                  {puladosPromocao.length} anúncio(s) em promoção ficaram de fora: o preço exibido é o promocional, e mexer no
+                  preço normal agora pode encerrar a promoção no Mercado Livre. Ajuste depois que a promoção acabar.
+                </AlertDescription>
+              </Alert>
+            )}
             {isApplying && (
               <div className="mb-4 space-y-1">
                 <Progress value={applyProgress} className="h-2" />

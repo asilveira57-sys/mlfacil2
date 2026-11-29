@@ -37,17 +37,62 @@ interface PreviewRow {
   source: 'override' | 'category' | 'default';
   tiers: { tier_index: number; min_quantity: number; unit_price: number; discount_pct: number }[];
   is_excluded: boolean;
+  avisos?: string[];
+  em_promocao?: boolean;
 }
 
+// 29/nov: arredonda PARA BAIXO até o final ,90/,99 (nunca acima do valor com desconto).
+// Antes usava floor()+0,90, que podia SUBIR o preço: 25,38 virava 25,90 = sem desconto nenhum.
 function applyRounding(price: number, mode: string): number {
-  if (mode === 'end_90') {
-    return Math.floor(price) + 0.90;
-  }
-  if (mode === 'end_99') {
-    return Math.floor(price) + 0.99;
-  }
-  return Math.round(price * 100) / 100;
+  const fim = mode === 'end_90' ? 0.90 : mode === 'end_99' ? 0.99 : null;
+  if (fim === null) return Math.round(price * 100) / 100;
+  let r = Math.floor(price) + fim;
+  if (r > price + 1e-9) r -= 1;
+  if (r <= 0) return Math.round(price * 100) / 100; // valor baixo demais para terminar em ,90
+  return Math.round(r * 100) / 100;
 }
+
+/**
+ * 29/nov: aplica as regras do ML para preço por quantidade e a margem mínima do perfil.
+ * - no máximo 5 faixas; quantidade mínima > 1 e sem repetir;
+ * - cada faixa precisa ser MAIS BARATA que a anterior (e que o preço unitário);
+ * - margem mínima: (preço - custo) / preço >= margin_min_pct (custo do cadastro de Custos; sem custo, não bloqueia).
+ */
+function validarFaixas(
+  basePrice: number,
+  faixas: { tier_index: number; min_quantity: number; unit_price: number; discount_pct: number }[],
+  marginMinPct: number | null,
+  custo: number | null,
+) {
+  const avisos: string[] = [];
+  const ok: typeof faixas = [];
+  const vistas = new Set<number>();
+  let anterior = basePrice;
+  for (const f of [...faixas].sort((a, b) => a.min_quantity - b.min_quantity)) {
+    if (ok.length >= 5) { avisos.push(`Faixa ${f.min_quantity}+ ignorada: o ML aceita no máximo 5.`); continue; }
+    if (f.min_quantity <= 1 || vistas.has(f.min_quantity)) { avisos.push(`Faixa ${f.min_quantity}+ ignorada: quantidade mínima precisa ser maior que 1 e única.`); continue; }
+    if (f.unit_price >= anterior) { avisos.push(`Faixa ${f.min_quantity}+ ignorada: R$ ${f.unit_price.toFixed(2)} não fica abaixo da faixa anterior (R$ ${anterior.toFixed(2)}).`); continue; }
+    if (marginMinPct != null && custo != null && custo > 0) {
+      const margem = ((f.unit_price - custo) / f.unit_price) * 100;
+      if (margem < marginMinPct) { avisos.push(`Faixa ${f.min_quantity}+ bloqueada: margem ${margem.toFixed(1)}% abaixo do mínimo de ${marginMinPct}% (custo R$ ${custo.toFixed(2)}).`); continue; }
+    }
+    vistas.add(f.min_quantity);
+    ok.push(f);
+    anterior = f.unit_price;
+  }
+  if (marginMinPct != null && (custo == null || custo <= 0)) avisos.push('Sem custo cadastrado: margem mínima não conferida.');
+  return { faixas: ok, avisos };
+}
+
+/** Custo do produto (cadastro de Custos): procura por item_variação, item ou SKU. */
+async function carregarCustos(admin: any, sellerId: string): Promise<Map<string, number>> {
+  const mapa = new Map<string, number>();
+  const { data } = await admin.from('product_cost_catalog').select('product_key, cost_value').eq('seller_id', sellerId).limit(20000);
+  for (const c of data || []) if (Number(c.cost_value) > 0) mapa.set(String(c.product_key), Number(c.cost_value));
+  return mapa;
+}
+const custoDoItem = (mapa: Map<string, number>, item: any): number | null =>
+  mapa.get(item.id) ?? (item.seller_custom_field ? mapa.get(item.seller_custom_field) : undefined) ?? null;
 
 function calculateTierPrices(
   basePrice: number,
@@ -67,6 +112,8 @@ function calculateTierPrices(
         discountPct = basePrice > 0 ? ((basePrice - t.value) / basePrice) * 100 : 0;
       }
       unitPrice = applyRounding(unitPrice, roundingMode);
+      // 29/nov: desconto mostrado = o real, depois do arredondamento
+      discountPct = basePrice > 0 ? ((basePrice - unitPrice) / basePrice) * 100 : 0;
       return {
         tier_index: t.tier_index,
         min_quantity: t.min_quantity,
@@ -82,12 +129,13 @@ async function fetchAllSellerItems(
   categoryFilter?: string
 ): Promise<any[]> {
   const items: any[] = [];
-  let offset = 0;
-  const limit = 50;
-  let total = 1;
+  // 29/nov: modo scan (scroll_id) — antes parava calado em 1.000 anúncios (limite do offset no ML).
+  let scrollId: string | null = null;
+  const limit = 100;
 
-  while (offset < total) {
-    let url = `https://api.mercadolibre.com/users/${sellerId}/items/search?limit=${limit}&offset=${offset}&status=active`;
+  for (let pg = 0; pg < 60; pg++) {
+    let url = `https://api.mercadolibre.com/users/${sellerId}/items/search?limit=${limit}&status=active&search_type=scan`;
+    if (scrollId) url += `&scroll_id=${encodeURIComponent(scrollId)}`;
     if (categoryFilter) {
       url += `&category=${categoryFilter}`;
     }
@@ -103,7 +151,7 @@ async function fetchAllSellerItems(
     }
 
     const data = await res.json();
-    total = data.paging?.total || 0;
+    scrollId = data.scroll_id || null;
 
     if (data.results?.length > 0) {
       // Fetch item details in batches of 20
@@ -111,7 +159,7 @@ async function fetchAllSellerItems(
       for (let i = 0; i < ids.length; i += 20) {
         const batch = ids.slice(i, i + 20);
         const multiRes = await fetch(
-          `https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,title,price,thumbnail,category_id,status`,
+          `https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,title,price,original_price,seller_custom_field,thumbnail,category_id,status`,
           { headers: { 'Authorization': `Bearer ${accessToken}` } }
         );
         if (multiRes.ok) {
@@ -125,8 +173,8 @@ async function fetchAllSellerItems(
       }
     }
 
-    offset += limit;
-    if (offset >= 1000) break; // Safety limit
+    if (!data.results?.length || !scrollId) break;
+    if (items.length >= 5000) break; // limite de segurança (tempo da função)
   }
 
   return items;
@@ -135,6 +183,9 @@ async function fetchAllSellerItems(
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
+  }
+  if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
+    return new Response(JSON.stringify({ fn: 'wholesale-engine', version: 'wholesale-fix-v2' }), { headers: corsHeaders });
   }
 
   try {
@@ -277,6 +328,7 @@ serve(async (req) => {
 
       // 5. Fetch ML items
       const mlItems = await fetchAllSellerItems(accessToken, sellerId);
+      const custos = await carregarCustos(supabaseAdmin, sellerId);
       console.log(`[wholesale-engine] Fetched ${mlItems.length} items from ML`);
 
       // 6. Resolve profile for each item
@@ -286,7 +338,8 @@ serve(async (req) => {
       for (const item of mlItems) {
         const itemId = item.id as string;
         const categoryId = item.category_id as string;
-        const basePrice = item.price as number;
+        // 29/nov: em promoção, a base é o preço cheio (original_price), não o promocional
+        const basePrice = (item.original_price || item.price) as number;
 
         // Check override
         const override = overrideMap[itemId];
@@ -326,9 +379,11 @@ serve(async (req) => {
         if (!resolvedProfileId || !profileMap[resolvedProfileId]) continue;
 
         const profile = profileMap[resolvedProfileId];
-        const tierPrices = calculateTierPrices(basePrice, profile.tiers, profile.rounding_mode);
+        const calculadas = calculateTierPrices(basePrice, profile.tiers, profile.rounding_mode);
+        const { faixas: tierPrices, avisos } = validarFaixas(basePrice, calculadas, profile.margin_min_pct, custoDoItem(custos, item));
+        if (item.original_price) avisos.unshift(`Em promoção: faixas calculadas sobre o preço cheio (R$ ${item.original_price}).`);
 
-        if (tierPrices.length === 0) continue;
+        if (calculadas.length === 0) continue;
 
         const catName = categoryProfileMap[categoryId]?.category_name || categoryId;
 
@@ -345,7 +400,10 @@ serve(async (req) => {
           source,
           tiers: tierPrices,
           is_excluded: false,
+          avisos,
+          em_promocao: !!item.original_price,
         });
+        if (tierPrices.length === 0) continue;
 
         // Aggregate category summary
         if (!categorySummary[categoryId]) {
@@ -375,6 +433,7 @@ serve(async (req) => {
           items_with_profile: previewRows.filter(r => !r.is_excluded && r.tiers.length > 0).length,
           items_excluded: previewRows.filter(r => r.is_excluded).length,
           items_without_profile: mlItems.length - previewRows.length,
+          limite_atingido: mlItems.length >= 5000,
         },
       }), { headers: corsHeaders });
     }
@@ -436,6 +495,7 @@ serve(async (req) => {
         .maybeSingle();
 
       const defaultProfileId = settings?.default_profile_id || null;
+      const custos = await carregarCustos(supabaseAdmin, sellerId);
 
       // Fetch items from ML
       const batchResults: { item_id: string; success: boolean; error?: string }[] = [];
@@ -443,7 +503,7 @@ serve(async (req) => {
       for (let i = 0; i < itemIds.length; i += 20) {
         const batch = itemIds.slice(i, i + 20);
         const multiRes = await fetch(
-          `https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,price,category_id,status`,
+          `https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,price,original_price,seller_custom_field,category_id,status`,
           { headers: { 'Authorization': `Bearer ${accessToken}` } }
         );
 
@@ -463,7 +523,6 @@ serve(async (req) => {
           const item = entry.body;
           const itemId = item.id;
           const categoryId = item.category_id;
-          const basePrice = item.price;
 
           // Check exclusion
           if (overrideMap[itemId]?.is_excluded) {
@@ -480,30 +539,44 @@ serve(async (req) => {
           }
 
           const profile = profileMap[resolvedProfileId];
-          const tierPrices = calculateTierPrices(basePrice, profile.tiers, profile.rounding_mode);
+
+          // 29/nov: lê a tabela de preços atual. Pela doc do ML, nó enviado só com "id" = manter;
+          // id omitido = apagar. Mantemos só os preços que NÃO são de quantidade (o preço normal) e
+          // mandamos as faixas novas — antes eram enviados ids inventados ("1","2","3"), que mantinham
+          // faixas antigas e geravam "min purchase unit are not unique" ao reaplicar.
+          const precosRes = await fetch(`https://api.mercadolibre.com/items/${itemId}/prices`, {
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'show-all-prices': 'true' },
+          });
+          if (!precosRes.ok) {
+            batchResults.push({ item_id: itemId, success: false, error: `Não foi possível ler os preços atuais (HTTP ${precosRes.status})` });
+            continue;
+          }
+          const precosAtuais: any[] = (await precosRes.json())?.prices || [];
+          const manter = precosAtuais.filter((p: any) => !p?.conditions?.min_purchase_unit);
+          const padrao = manter.find((p: any) => p.type === 'standard'
+            && (p.conditions?.context_restrictions || []).includes('channel_marketplace')
+            && !(p.conditions?.context_restrictions || []).includes('user_type_business'));
+          const basePrice = Number(padrao?.amount ?? item.original_price ?? item.price);
+
+          const calculadas = calculateTierPrices(basePrice, profile.tiers, profile.rounding_mode);
+          const { faixas: tierPrices, avisos } = validarFaixas(basePrice, calculadas, profile.margin_min_pct, custoDoItem(custos, item));
 
           if (tierPrices.length === 0) {
-            batchResults.push({ item_id: itemId, success: false, error: 'No enabled tiers' });
+            batchResults.push({ item_id: itemId, success: false, error: avisos[0] || 'Nenhuma faixa válida' });
             continue;
           }
 
-          // Build prices payload for ML Prices by Quantity API
-          // Endpoint: POST /items/{item_id}/prices/standard/quantity
-          // Format: array of price nodes with id placeholders and amount/conditions
-          const pricesPayload: any[] = [];
-          tierPrices.forEach((t, idx) => {
-            // Add ID placeholder (ML will assign real IDs)
-            pricesPayload.push({ id: String(idx + 1) });
-            // Add price node
-            pricesPayload.push({
+          const pricesPayload: any[] = [
+            ...manter.map((p: any) => ({ id: String(p.id) })),
+            ...tierPrices.map((t) => ({
               amount: t.unit_price,
-              currency_id: 'BRL',
+              currency_id: padrao?.currency_id || 'BRL',
               conditions: {
                 context_restrictions: ['channel_marketplace', 'user_type_business'],
                 min_purchase_unit: t.min_quantity,
               },
-            });
-          });
+            })),
+          ];
 
           try {
             const putRes = await fetch(`https://api.mercadolibre.com/items/${itemId}/prices/standard/quantity`, {
@@ -516,7 +589,7 @@ serve(async (req) => {
             });
 
             if (putRes.ok) {
-              batchResults.push({ item_id: itemId, success: true });
+              batchResults.push({ item_id: itemId, success: true, ...(avisos.length ? { error: avisos.join(' ') } : {}) } as any);
             } else {
               const errBody = await putRes.json().catch(() => ({}));
               const errMsg = errBody.message || errBody.error || `HTTP ${putRes.status}`;

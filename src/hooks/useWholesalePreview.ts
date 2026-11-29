@@ -23,6 +23,8 @@ export interface PreviewRow {
   source: "override" | "category" | "default";
   tiers: PreviewTier[];
   is_excluded: boolean;
+  avisos?: string[];
+  em_promocao?: boolean;
 }
 
 export interface CategorySummary {
@@ -38,6 +40,7 @@ export interface PreviewData {
   total_items: number;
   items_with_profile: number;
   items_excluded: number;
+  limite_atingido?: boolean;
   items_without_profile: number;
 }
 
@@ -95,27 +98,37 @@ export function useWholesalePreview() {
     setApplyResults(null);
 
     try {
-      const result = await invokeEdgeFunction<{
-        total: number;
-        success: number;
-        failed: number;
-        results: { item_id: string; success: boolean; error?: string }[];
-      }>("wholesale-engine", {
-        body: { action: "apply", sellerId, companyId, itemIds },
-      });
-
-      if (!result.success || !result.data) {
-        toast.error(result.error || "Erro ao aplicar preços");
-        return;
+      // 29/nov: aplica em lotes de 20 (antes era tudo numa chamada só e estourava o tempo
+      // da função com algumas centenas de anúncios, parando no meio sem avisar).
+      const acumulado = { total: 0, success: 0, failed: 0, results: [] as { item_id: string; success: boolean; error?: string }[] };
+      for (let i = 0; i < itemIds.length; i += 20) {
+        const lote = itemIds.slice(i, i + 20);
+        const result = await invokeEdgeFunction<{
+          total: number;
+          success: number;
+          failed: number;
+          results: { item_id: string; success: boolean; error?: string }[];
+        }>("wholesale-engine", {
+          body: { action: "apply", sellerId, companyId, itemIds: lote },
+        });
+        if (!result.success || !result.data) {
+          lote.forEach((id) => acumulado.results.push({ item_id: id, success: false, error: result.error || "Erro ao aplicar" }));
+          acumulado.total += lote.length;
+          acumulado.failed += lote.length;
+        } else {
+          acumulado.total += result.data.total;
+          acumulado.success += result.data.success;
+          acumulado.failed += result.data.failed;
+          acumulado.results.push(...result.data.results);
+        }
+        setApplyResults({ ...acumulado, results: [...acumulado.results] });
       }
 
-      setApplyResults(result.data);
-
-      if (result.data.success > 0) {
-        toast.success(`${result.data.success} item(ns) atualizado(s) com sucesso`);
+      if (acumulado.success > 0) {
+        toast.success(`${acumulado.success} item(ns) atualizado(s) com sucesso`);
       }
-      if (result.data.failed > 0) {
-        toast.warning(`${result.data.failed} item(ns) com erro`);
+      if (acumulado.failed > 0) {
+        toast.warning(`${acumulado.failed} item(ns) com erro`);
       }
     } catch (err: any) {
       toast.error("Erro inesperado: " + (err.message || "desconhecido"));

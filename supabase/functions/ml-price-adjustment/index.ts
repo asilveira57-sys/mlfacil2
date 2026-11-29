@@ -14,7 +14,7 @@ serve(async (req) => {
 
   // Diagnóstico sem dados: confirma qual versão está publicada.
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return new Response(JSON.stringify({ fn: 'ml-price-adjustment', version: 'availability-time-v5' }),
+    return new Response(JSON.stringify({ fn: 'ml-price-adjustment', version: 'price-fix-v6' }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 
@@ -164,9 +164,17 @@ serve(async (req) => {
     }
 
     // ── ACTION: search_items ──
+    // 29/nov: traz original_price (preço "cheio" quando há promoção) para o ajuste usar a base certa.
+    // Modo scan (body.scan=true + scrollId) percorre além de 1.000 anúncios — usado em "Adicionar todos os resultados".
     if (action === 'search_items') {
-      const { query, categoryId, status, offset = 0, limit = 50 } = body;
-      let url = `https://api.mercadolibre.com/users/${sellerId}/items/search?offset=${offset}&limit=${limit}`;
+      const { query, categoryId, status, offset = 0, limit = 50, scan, scrollId } = body;
+      let url = `https://api.mercadolibre.com/users/${sellerId}/items/search?limit=${Math.min(limit, 100)}`;
+      if (scan) {
+        url += `&search_type=scan`;
+        if (scrollId) url += `&scroll_id=${encodeURIComponent(scrollId)}`;
+      } else {
+        url += `&offset=${offset}`;
+      }
       if (query) url += `&q=${encodeURIComponent(query)}`;
       if (categoryId) url += `&category=${categoryId}`;
       if (status) url += `&status=${status}`;
@@ -184,7 +192,7 @@ serve(async (req) => {
       const items: any[] = [];
       for (let i = 0; i < itemIds.length; i += 20) {
         const batch = itemIds.slice(i, i + 20);
-        const multiRes = await fetch(`https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,title,price,status,variations,sale_terms,seller_custom_field,category_id,thumbnail,available_quantity,sold_quantity`, {
+        const multiRes = await fetch(`https://api.mercadolibre.com/items?ids=${batch.join(',')}&attributes=id,title,price,original_price,status,variations,sale_terms,seller_custom_field,category_id,thumbnail,available_quantity,sold_quantity`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         });
         if (multiRes.ok) {
@@ -197,7 +205,7 @@ serve(async (req) => {
         }
       }
 
-      return new Response(JSON.stringify({ items, total, offset, limit }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      return new Response(JSON.stringify({ items, total, offset, limit, scrollId: searchData.scroll_id || null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     // ── ACTION: get_item_full ──
@@ -216,6 +224,24 @@ serve(async (req) => {
     // ── ACTION: apply_price ──
     if (action === 'apply_price') {
       const { itemId, newPrice, variations, empresaId, oldPrice, percentual, tipoAjuste, modo, arredondamento, possuiVariacao, possuiPxq, titulo } = body;
+
+      // 29/nov: trava de segurança — anúncio em promoção não tem o preço normal alterado sem confirmação.
+      // Motivo: o preço que aparece (promocional) não é o preço normal, e baixar o preço abaixo da oferta
+      // faz o ML encerrar a promoção.
+      if (!body.permitirPromocao) {
+        const chk = await fetch(`https://api.mercadolibre.com/items/${itemId}?attributes=price,original_price`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (chk.ok) {
+          const atual = await chk.json();
+          if (atual?.original_price) {
+            return new Response(JSON.stringify({
+              success: false, itemId, status: 409,
+              error: `Anúncio em promoção (preço cheio R$ ${atual.original_price}, promocional R$ ${atual.price}). Não alterado.`,
+            }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+          }
+        }
+      }
 
       let payload: any;
       if (variations && variations.length > 0) {

@@ -134,6 +134,10 @@ export function WholesalePreview() {
         </div>
       )}
 
+      {previewData?.limite_atingido && (
+        <p className="text-xs text-amber-600">Mostrando os primeiros 5.000 anúncios ativos da conta (limite de tempo da análise).</p>
+      )}
+
       {/* Tabs: Items + Category Summary */}
       {previewData && previewData.rows.length > 0 && (
         <Tabs value={viewTab} onValueChange={setViewTab}>
@@ -312,7 +316,14 @@ function ItemRow({
           )}
           <div className="min-w-0">
             <p className="text-sm font-medium truncate max-w-[250px]">{row.title}</p>
-            <p className="text-xs text-muted-foreground font-mono">{row.item_id}</p>
+            <p className="text-xs text-muted-foreground font-mono">{row.item_id}{row.em_promocao ? " · em promoção" : ""}</p>
+            {/* 29/nov: avisos das regras do ML e da margem mínima */}
+            {row.avisos?.map((a, i) => (
+              <p key={i} className="text-[11px] text-amber-600 dark:text-amber-400 max-w-[320px]">{a}</p>
+            ))}
+            {applyResult && !applyResult.success && applyResult.error && (
+              <p className="text-[11px] text-destructive max-w-[320px]">{applyResult.error}</p>
+            )}
           </div>
           {applyResult && (
             applyResult.success ? (

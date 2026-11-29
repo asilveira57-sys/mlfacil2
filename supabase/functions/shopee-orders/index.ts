@@ -24,7 +24,7 @@ const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return json({ fn: 'shopee-orders', version: 'shopee-orders-v2' });
+    return json({ fn: 'shopee-orders', version: 'shopee-orders-v3' });
   }
   try {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -76,7 +76,9 @@ Deno.serve(async (req) => {
             order_status: o.order_status, create_time: iso(o.create_time), update_time: iso(o.update_time),
             total_amount: o.total_amount ?? null, currency: o.currency ?? null,
             shipping_carrier: o.shipping_carrier || o.package_list?.[0]?.shipping_carrier || null,
-            package_number: o.package_list?.[0]?.package_number || null,
+            // Só pedidos divididos (mais de um pacote) usam package_number; nos demais a Shopee recusa
+            // ("Please don't request with package_number for this unsplit order") — corrigido em 29/nov.
+            package_number: (o.package_list?.length || 0) > 1 ? o.package_list[0].package_number : null,
             itens: (o.item_list || []).map((it: any) => ({
               nome: it.item_name, sku: it.model_sku || it.item_sku || null, variacao: it.model_name || null,
               quantidade: it.model_quantity_purchased, item_id: it.item_id, model_id: it.model_id,
