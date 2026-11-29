@@ -231,28 +231,27 @@ export default function AjustePreco() {
   // ── Preview ──
   const generatePreview = () => {
     if (selectedItems.length === 0) { toast.error("Selecione pelo menos um item"); return; }
-    // 29/nov: anúncio em promoção fica de fora (o preço exibido é o promocional, não o preço normal)
+    // 29/nov (revisado): anúncio em promoção ENTRA no ajuste. A base é o preço real (original_price),
+    // não o promocional. Avisamos na prévia que o preço real será alterado.
     const emPromocao = selectedItems.filter((i) => !!i.original_price);
     setPuladosPromocao(emPromocao);
-    const rows: PreviewRow[] = selectedItems.filter((i) => !i.original_price).map((item) => {
+    const rows: PreviewRow[] = selectedItems.map((item) => {
       const hasVariations = !!item.variations && item.variations.length > 0;
       const hasPxQ = !!item.sale_terms?.some((st: any) => st.id === "PURCHASE_MAX_QUANTITY");
-      const oldPrice = item.price;
+      // Base = preço real. Em promoção, item.price é o promocional e original_price é o real.
+      const oldPrice = item.original_price || item.price;
       const newPrice = calcNewPrice(oldPrice);
+      // Variações em promoção também vêm com preço promocional: reconstrói o real pela mesma proporção
+      const fatorReal = item.original_price && item.price ? item.original_price / item.price : 1;
       let variationPreviews: { id: number; price: number; newPrice: number }[] | undefined;
       if (hasVariations) {
-        variationPreviews = item.variations!.map((v) => ({
-          id: v.id,
-          price: v.price,
-          newPrice: calcNewPrice(v.price),
-        }));
+        variationPreviews = item.variations!.map((v) => {
+          const real = Math.round(v.price * fatorReal * 100) / 100;
+          return { id: v.id, price: real, newPrice: calcNewPrice(real) };
+        });
       }
       return { item, oldPrice, newPrice, percent: percentual, hasVariations, hasPxQ, variations: variationPreviews };
     });
-    if (rows.length === 0) {
-      toast.warning("Todos os anúncios selecionados estão em promoção — nenhum preço para ajustar agora.");
-      return;
-    }
     setPreviewRows(rows);
     setShowPreview(true);
     setApplyLogs([]);
@@ -594,8 +593,9 @@ export default function AjustePreco() {
               <Alert className="mb-4 border-amber-500/50 bg-amber-500/10">
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
                 <AlertDescription className="text-xs">
-                  {puladosPromocao.length} anúncio(s) em promoção ficaram de fora: o preço exibido é o promocional, e mexer no
-                  preço normal agora pode encerrar a promoção no Mercado Livre. Ajuste depois que a promoção acabar.
+                  {puladosPromocao.length} anúncio(s) estão em promoção. O ajuste usa o <strong>preço real</strong> (não o
+                  promocional) e vai alterar o preço real. Se o novo preço real ficar abaixo do preço da oferta, o Mercado
+                  Livre encerra a promoção.
                 </AlertDescription>
               </Alert>
             )}
@@ -623,7 +623,12 @@ export default function AjustePreco() {
                     <TableRow key={row.item.id}>
                       <TableCell className="text-xs font-mono">{row.item.id.replace("MLB", "")}</TableCell>
                       <TableCell className="text-xs max-w-[200px] truncate">{row.item.title}</TableCell>
-                      <TableCell className="text-right text-xs">{formatCurrency(row.oldPrice)}</TableCell>
+                      <TableCell className="text-right text-xs">
+                        {formatCurrency(row.oldPrice)}
+                        {row.item.original_price ? (
+                          <div className="text-[10px] text-amber-600">em promoção a {formatCurrency(row.item.price)}</div>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-right text-xs font-medium">{formatCurrency(row.newPrice)}</TableCell>
                       <TableCell className="text-right text-xs">{tipoAjuste === "aumentar" ? "+" : "-"}{row.percent}%</TableCell>
                       <TableCell className="text-center">{row.hasVariations ? <Badge variant="secondary" className="text-[10px]">Sim</Badge> : "—"}</TableCell>

@@ -14,7 +14,7 @@ serve(async (req) => {
 
   // Diagnóstico sem dados: confirma qual versão está publicada.
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return new Response(JSON.stringify({ fn: 'ml-price-adjustment', version: 'price-fix-v6' }),
+    return new Response(JSON.stringify({ fn: 'ml-price-adjustment', version: 'price-fix-v7' }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 
@@ -225,24 +225,8 @@ serve(async (req) => {
     if (action === 'apply_price') {
       const { itemId, newPrice, variations, empresaId, oldPrice, percentual, tipoAjuste, modo, arredondamento, possuiVariacao, possuiPxq, titulo } = body;
 
-      // 29/nov: trava de segurança — anúncio em promoção não tem o preço normal alterado sem confirmação.
-      // Motivo: o preço que aparece (promocional) não é o preço normal, e baixar o preço abaixo da oferta
-      // faz o ML encerrar a promoção.
-      if (!body.permitirPromocao) {
-        const chk = await fetch(`https://api.mercadolibre.com/items/${itemId}?attributes=price,original_price`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        if (chk.ok) {
-          const atual = await chk.json();
-          if (atual?.original_price) {
-            return new Response(JSON.stringify({
-              success: false, itemId, status: 409,
-              error: `Anúncio em promoção (preço cheio R$ ${atual.original_price}, promocional R$ ${atual.price}). Não alterado.`,
-            }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-          }
-        }
-      }
-
+      // 29/nov (revisado): anúncio em promoção PODE ser ajustado. A tela calcula sobre o preço real
+      // (original_price) e avisa o usuário; aqui só gravamos o novo preço normal.
       let payload: any;
       if (variations && variations.length > 0) {
         payload = { variations: variations.map((v: any) => ({ id: v.id, price: v.price })) };

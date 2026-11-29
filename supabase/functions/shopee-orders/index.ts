@@ -24,7 +24,7 @@ const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return json({ fn: 'shopee-orders', version: 'shopee-orders-v3' });
+    return json({ fn: 'shopee-orders', version: 'shopee-orders-v4' });
   }
   try {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -183,18 +183,43 @@ Deno.serve(async (req) => {
         if (!sns.length) return json({ error: 'Nenhum pedido selecionado' }, 400);
         const { data: peds } = await supabase.from('shopee_orders').select('order_sn, package_number, tracking_number')
           .eq('shop_id', shopId).in('order_sn', sns);
-        const lista = (peds || []).map((p: any) => ({ order_sn: p.order_sn, ...(p.package_number ? { package_number: p.package_number } : {}) }));
+        // 29/nov: a etiqueta precisa do código de rastreio. Ele sai alguns segundos/minutos depois de
+        // programar o envio — busca agora para quem ainda não tem.
+        for (const p of peds || []) {
+          if (p.tracking_number) continue;
+          const q: Record<string, string> = { order_sn: p.order_sn };
+          if (p.package_number) q.package_number = p.package_number;
+          const tr = await loja('GET', '/api/v2/logistics/get_tracking_number', { query: q });
+          const rastreio = tr.data?.response?.tracking_number || null;
+          if (rastreio) {
+            p.tracking_number = rastreio;
+            await supabase.from('shopee_orders').update({ tracking_number: rastreio }).eq('shop_id', shopId).eq('order_sn', p.order_sn);
+          }
+        }
+        const semRastreio = (peds || []).filter((p: any) => !p.tracking_number).map((p: any) => p.order_sn);
+        if (semRastreio.length === (peds || []).length) {
+          return json({ error: 'sem_rastreio', details: `A Shopee ainda não gerou o código de rastreio (${semRastreio.join(', ')}). Programe o envio e tente imprimir em alguns minutos.` });
+        }
+        const lista = (peds || []).filter((p: any) => p.tracking_number)
+          .map((p: any) => ({ order_sn: p.order_sn, ...(p.package_number ? { package_number: p.package_number } : {}) }));
         // Tipo de etiqueta sugerido pela Shopee (térmica quando disponível)
         const par = await loja('POST', '/api/v2/logistics/get_shipping_document_parameter', { body: { order_list: lista } });
         const tipos = (par.data?.response?.result_list || []).map((x: any) => x.selectable_shipping_document_type || []).flat();
         const tipo = tipos.includes('THERMAL_AIR_WAYBILL') ? 'THERMAL_AIR_WAYBILL'
           : (par.data?.response?.result_list?.[0]?.suggest_shipping_document_type || 'NORMAL_AIR_WAYBILL');
-        const comRastreio = (peds || []).map((p: any) => ({
+        const comRastreio = (peds || []).filter((p: any) => p.tracking_number).map((p: any) => ({
           order_sn: p.order_sn, ...(p.package_number ? { package_number: p.package_number } : {}),
           ...(p.tracking_number ? { tracking_number: p.tracking_number } : {}), shipping_document_type: tipo,
         }));
         const cr = await loja('POST', '/api/v2/logistics/create_shipping_document', { body: { order_list: comRastreio } });
-        if (!cr.ok) return json({ error: 'falha_criar_etiqueta', details: cr.erro, tipo });
+        if (!cr.ok) {
+          // 29/nov: mostra o motivo de cada pedido (antes só "All failed, please check result_list")
+          const motivos = (cr.data?.response?.result_list || [])
+            .filter((x: any) => x.fail_error || x.fail_message)
+            .map((x: any) => `${x.order_sn}: ${x.fail_message || x.fail_error}`);
+          console.error('[shopee-orders] create_shipping_document', JSON.stringify(cr.data));
+          return json({ error: 'falha_criar_etiqueta', details: motivos.length ? motivos.join(' | ') : cr.erro, tipo });
+        }
         const falhas = (cr.data?.response?.result_list || []).filter((x: any) => x.fail_error);
         // Espera ficar pronta (até ~12 s)
         let prontos = false;
