@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Plug, RefreshCw, Store, Unplug, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
+import { MagaluPedidos } from "@/components/magalu/MagaluPedidos";   // pedidos e etiquetas (29/nov/2026)
 
 /**
  * Magalu — lojas conectadas (28/nov/2026, beta, ainda sem item no menu). Mesmo molde da tela da Shopee.
@@ -85,7 +86,7 @@ export default function MagaluLojas() {
     const { data } = await supabase.functions.invoke("magalu-auth", { body: { action: "test", id: l.id } });
     if (data?.success) {
       const ped = data.pedidos?.ok ? "pedidos OK" : `pedidos: ${data.pedidos?.erro || "sem acesso"}`;
-      toast.success(`Conexão OK: ${data.loja?.seller?.name || l.seller_name || l.tenant_id} · ${ped}`);
+      toast.success(`Conexão OK: ${data.loja?.seller?.name || data.loja?.seller?.id || l.seller_name || l.tenant_id} · ${ped}`);
     } else toast.error(data?.details || data?.error || "Falhou");
     carregar();
   };
@@ -149,6 +150,8 @@ export default function MagaluLojas() {
             )}
           </CardContent>
         </Card>
+
+        <MagaluPedidos lojas={lojas} />
       </div>
     </PageContainer>
   );

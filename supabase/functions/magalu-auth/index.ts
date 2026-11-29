@@ -17,7 +17,7 @@ const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { sta
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
   if (req.method === 'GET' && new URL(req.url).searchParams.has('version')) {
-    return json({ fn: 'magalu-auth', version: 'magalu-auth-v1', configurada: magaluConfigurada(), ambiente: MAGALU_AMBIENTE, api: MAGALU_API });
+    return json({ fn: 'magalu-auth', version: 'magalu-auth-v2', configurada: magaluConfigurada(), ambiente: MAGALU_AMBIENTE, api: MAGALU_API });
   }
 
   try {
@@ -78,8 +78,9 @@ Deno.serve(async (req) => {
         if (!tk) return json({ error: 'token_expirado', details: 'A autorização venceu. Conecte a loja de novo.' });
         const me = await chamarMagalu('GET', '/seller/v1/portfolios/me', tk);
         const pedidos = await chamarMagalu('GET', '/seller/v1/orders', tk, { query: { _limit: 1, _sort: 'purchased_at:desc' } });
-        if (me.ok && me.data?.seller?.name && me.data.seller.name !== conta.seller_name) {
-          await supabase.from('magalu_accounts').update({ seller_name: me.data.seller.name, updated_at: new Date().toISOString() }).eq('id', conta.id);
+        const nomeLoja = me.data?.seller?.name ?? me.data?.seller?.id;   // seller.id = apelido da loja (29/nov)
+        if (me.ok && nomeLoja && nomeLoja !== conta.seller_name) {
+          await supabase.from('magalu_accounts').update({ seller_name: nomeLoja, updated_at: new Date().toISOString() }).eq('id', conta.id);
         }
         return json({
           success: me.ok,

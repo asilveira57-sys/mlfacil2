@@ -108,7 +108,9 @@ function claimsJwt(token: string): Record<string, any> {
 export async function identificarLoja(accessToken: string) {
   const me = await chamarMagalu('GET', '/seller/v1/portfolios/me', accessToken);
   if (me.ok && me.data?.tenant?.id) {
-    return { tenantId: String(me.data.tenant.id), nome: me.data?.seller?.name ?? me.data?.tenant?.name ?? null, origem: 'portfolios/me', erro: null };
+    // Na prática (29/nov) a resposta é {tenant:{id}, channel:{id,name}, seller:{id}}: o seller.id é o apelido da loja
+    // (ex.: "adeconexetiquetas"), então ele vira o nome exibido quando não vier seller.name.
+    return { tenantId: String(me.data.tenant.id), nome: me.data?.seller?.name ?? me.data?.seller?.id ?? me.data?.tenant?.name ?? null, origem: 'portfolios/me', erro: null };
   }
   const c = claimsJwt(accessToken);
   const tenant = c.tenant_id || c.tenant?.id || c['https://magalu.com/tenant_id'] || c.tenants?.[0]?.uuid || c.tenants?.[0]?.id || c.sub;
