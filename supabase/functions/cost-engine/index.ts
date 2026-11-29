@@ -10,6 +10,33 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+
+/**
+ * 29/nov/2026 — conta única do lucro de um pedido (antes havia 3 cópias divergentes neste arquivo).
+ * lucro = venda dos produtos + frete recebido do comprador − frete cobrado do vendedor − comissão − parcelamento
+ *         − custo dos produtos − embalagem − impostos.
+ * Status: 'incompleto' se falta custo de produto ou o pedido não tem itens; 'pending' se ainda não há fatura do ML
+ * (comissão/frete estimados); 'ok' só com tudo.
+ */
+function calcularLucro(e: {
+  revenue: number; revenueShipping: number; costShipping: number; commissionCost: number; installmentsCost: number;
+  costItemsTotal: number; packaging: number; taxValue: number; missingCount: number; temBilling: boolean; temEnvio: boolean;
+}) {
+  const semItens = e.costItemsTotal === 0 && e.missingCount === 0;   // nenhum item somou custo nem foi marcado como faltando
+  const shippingBalance = e.revenueShipping - e.costShipping;          // negativo = frete pago pelo vendedor
+  const revenueNet = e.revenue + shippingBalance;                      // venda depois do frete
+  const costNet = e.costItemsTotal + e.packaging + e.commissionCost + (e.installmentsCost || 0) + e.taxValue;
+  const profitNet = revenueNet - costNet;
+  const marginNet = e.revenue > 0 ? (profitNet / e.revenue) * 100 : 0;
+  const costTotal = costNet + e.costShipping;                          // lucro = venda + frete recebido − costTotal
+  const missingFields: string[] = [];
+  if (e.missingCount > 0 || semItens) missingFields.push('sem_custo_produto');
+  if (!e.temBilling) missingFields.push('sem_billing_real');
+  if (e.costShipping === 0 && e.temEnvio) missingFields.push('sem_frete_cobrado');
+  const statusCalc = (e.missingCount > 0 || semItens) ? 'incompleto' : (e.temBilling ? 'ok' : 'pending');
+  return { revenueNet, costNet, profitNet, marginNet, shippingBalance, costTotal, missingFields, statusCalc };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -963,18 +990,12 @@ async function calculateCostsBatch(
       }
 
       const revenue = baseRevenue;
-      const revenueNet = revenue - revenueShipping;
-      const costNet = costItemsTotal + packaging.total + commissionCost + taxValue;
-      const profitNet = revenueNet - costNet;
-      const marginNet = revenueNet > 0 ? (profitNet / revenueNet) * 100 : 0;
-      const shippingBalance = revenueShipping - costShipping;
-
-      const missingFields: string[] = [];
-      if (missingCount > 0) missingFields.push('sem_custo_produto');
-      if (!billing) missingFields.push('sem_billing_real');
-      if (costShipping === 0 && order.shipment_id) missingFields.push('sem_frete_cobrado');
-
-      const costTotal = costItemsTotal + packaging.total + commissionCost + costShipping + taxValue;
+      // 29/nov/2026: conta única (calcularLucro). Antes o lucro não descontava o frete pago pelo vendedor nem o
+      // parcelamento, e pedido sem custo de produto (ou sem itens) podia sair como 'ok' com margem de ~98%.
+      const { revenueNet, costNet, profitNet, marginNet, shippingBalance, costTotal, missingFields, statusCalc } = calcularLucro({
+        revenue, revenueShipping, costShipping, commissionCost, installmentsCost, costItemsTotal,
+        packaging: packaging.total, taxValue, missingCount, temBilling: !!billing, temEnvio: !!order.shipment_id,
+      });
       const profit = revenue - costTotal;
       const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
 
@@ -984,7 +1005,7 @@ async function calculateCostsBatch(
         cost_items_total: costItemsTotal, cost_packaging: packaging.total, cost_fees: commissionCost,
         cost_shipping: costShipping, cost_other: 0, cost_total: costTotal,
         profit_total: profitNet, margin_percent: marginNet,
-        missing_cost_items_count: missingCount, status: missingCount > 0 ? 'incompleto' : (billing ? 'ok' : 'pending'),
+        missing_cost_items_count: missingCount, status: statusCalc,
         commission_cost: commissionCost, installments_cost: installmentsCost,
         shipping_cost_seller: costShipping, receita_envio: revenueShipping,
         shipping_balance: shippingBalance, revenue_net: revenueNet, cost_net: costNet,
@@ -1195,17 +1216,12 @@ async function calculateSingleOrder(supabase: any, userId: string, sellerId: str
     taxValue = revenue * (taxPercentTotal / 100);
   }
 
-  const revenueNet = revenue - revenueShipping;
-  const costNet = costItemsTotal + packaging.total + commissionCost + taxValue;
-  const profitNet = revenueNet - costNet;
-  const marginNet = revenueNet > 0 ? (profitNet / revenueNet) * 100 : 0;
-  const shippingBalance = revenueShipping - costShipping;
-  const costTotal = costItemsTotal + packaging.total + commissionCost + costShipping + taxValue;
-
-  const missingFields: string[] = [];
-  if (missingCount > 0) missingFields.push('sem_custo_produto');
-  if (!billing) missingFields.push('sem_billing_real');
-  if (costShipping === 0 && order.shipment_id) missingFields.push('sem_frete_cobrado');
+  // 29/nov/2026: conta única (calcularLucro). Antes o lucro não descontava o frete pago pelo vendedor nem o
+  // parcelamento, e pedido sem custo de produto (ou sem itens) podia sair como 'ok' com margem de ~98%.
+  const { revenueNet, costNet, profitNet, marginNet, shippingBalance, costTotal, missingFields, statusCalc } = calcularLucro({
+    revenue, revenueShipping, costShipping, commissionCost, installmentsCost, costItemsTotal,
+    packaging: packaging.total, taxValue, missingCount, temBilling: !!billing, temEnvio: !!order.shipment_id,
+  });
 
   await supabase.from('order_cost_breakdown_cache').upsert({
     user_id: userId, seller_id: sellerId, order_id: orderId, shipment_id: order.shipment_id,
@@ -1213,7 +1229,7 @@ async function calculateSingleOrder(supabase: any, userId: string, sellerId: str
     cost_items_total: costItemsTotal, cost_packaging: packaging.total, cost_fees: commissionCost,
     cost_shipping: costShipping, cost_other: 0, cost_total: costTotal,
     profit_total: profitNet, margin_percent: marginNet,
-    missing_cost_items_count: missingCount, status: missingCount > 0 ? 'incompleto' : (billing ? 'ok' : 'pending'),
+    missing_cost_items_count: missingCount, status: statusCalc,
     commission_cost: commissionCost, installments_cost: installmentsCost,
     shipping_cost_seller: costShipping, receita_envio: revenueShipping,
     shipping_balance: shippingBalance, revenue_net: revenueNet, cost_net: costNet,
@@ -1580,18 +1596,12 @@ async function executeCalcJobBatch(supabase: any, supabaseUrl: string, serviceKe
       }
 
       const revenue = baseRevenue;
-      const revenueNet = revenue - revenueShipping;
-      const costNet = costItemsTotal + packaging.total + commissionCost + taxValue;
-      const profitNet = revenueNet - costNet;
-      const marginNet = revenueNet > 0 ? (profitNet / revenueNet) * 100 : 0;
-      const shippingBalance = revenueShipping - costShipping;
-
-      const missingFields: string[] = [];
-      if (missingCount > 0) missingFields.push('sem_custo_produto');
-      if (!billing) missingFields.push('sem_billing_real');
-      if (costShipping === 0 && order.shipment_id) missingFields.push('sem_frete_cobrado');
-
-      const costTotal = costItemsTotal + packaging.total + commissionCost + costShipping + taxValue;
+      // 29/nov/2026: conta única (calcularLucro). Antes o lucro não descontava o frete pago pelo vendedor nem o
+      // parcelamento, e pedido sem custo de produto (ou sem itens) podia sair como 'ok' com margem de ~98%.
+      const { revenueNet, costNet, profitNet, marginNet, shippingBalance, costTotal, missingFields, statusCalc } = calcularLucro({
+        revenue, revenueShipping, costShipping, commissionCost, installmentsCost, costItemsTotal,
+        packaging: packaging.total, taxValue, missingCount, temBilling: !!billing, temEnvio: !!order.shipment_id,
+      });
 
       breakdowns.push({
         user_id: userId, seller_id: sellerId, order_id: order.order_id, shipment_id: order.shipment_id,
@@ -1599,7 +1609,7 @@ async function executeCalcJobBatch(supabase: any, supabaseUrl: string, serviceKe
         cost_items_total: costItemsTotal, cost_packaging: packaging.total, cost_fees: commissionCost,
         cost_shipping: costShipping, cost_other: 0, cost_total: costTotal,
         profit_total: profitNet, margin_percent: marginNet,
-        missing_cost_items_count: missingCount, status: missingCount > 0 ? 'incompleto' : (billing ? 'ok' : 'pending'),
+        missing_cost_items_count: missingCount, status: statusCalc,
         commission_cost: commissionCost, installments_cost: installmentsCost,
         shipping_cost_seller: costShipping, receita_envio: revenueShipping,
         shipping_balance: shippingBalance, revenue_net: revenueNet, cost_net: costNet,
