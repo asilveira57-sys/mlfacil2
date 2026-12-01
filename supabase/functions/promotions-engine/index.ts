@@ -20,7 +20,7 @@ import {
   mlFetch, proporAdesao, removerItem, type PedidoAdesao,
 } from '../_shared/ml-promotions.ts';
 
-const VERSAO = 'promo-engine-v1';
+const VERSAO = 'promo-engine-v2';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -190,7 +190,22 @@ async function scan(admin: any, token: string, sellerId: string, nickname: strin
     };
   });
 
-  return { ok: true, version: VERSAO, seller_id: sellerId, nickname, max_pct: maxPct, taxa_pct: taxaPct, promocoes: resumo, itens };
+  // O ML às vezes devolve várias ofertas do MESMO anúncio na mesma campanha (ex.: SMART com
+  // divisões diferentes entre vendedor e ML). Fica uma por anúncio: a elegível com a menor
+  // parte do vendedor (e, no empate, a de maior lucro).
+  const melhor = new Map<string, typeof itens[number]>();
+  for (const it of itens) {
+    const k = `${it.promotion_id}|${it.item_id}`;
+    const atual = melhor.get(k);
+    const pior = !atual
+      || (it.elegivel && !atual.elegivel)
+      || (it.elegivel === atual.elegivel && (it.desconto_pct ?? 999) < (atual.desconto_pct ?? 999))
+      || (it.elegivel === atual.elegivel && it.desconto_pct === atual.desconto_pct && (it.lucro ?? -1e9) > (atual.lucro ?? -1e9));
+    if (pior) melhor.set(k, it);
+  }
+  const unicos = [...melhor.values()];
+
+  return { ok: true, version: VERSAO, seller_id: sellerId, nickname, max_pct: maxPct, taxa_pct: taxaPct, promocoes: resumo, itens: unicos };
 }
 
 async function executar(
