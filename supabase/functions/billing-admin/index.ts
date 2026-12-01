@@ -377,6 +377,28 @@ serve(async (req) => {
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    // POST: pausa ou retoma UMA assinatura no MP ({id, status: "paused" | "authorized"}).
+    // O MP não deixa trocar a frequência de assinatura existente (testado 01/dez):
+    // a saída para as semestrais/trimestrais antigas é pausar e retomar depois.
+    if (req.method === "POST" && action === "mp-preapproval-status") {
+      if (!mpToken) throw new Error("MERCADOPAGO_ACCESS_TOKEN ausente");
+      const id = String(body?.id || "");
+      const novo = String(body?.status || "");
+      if (!id || !["paused", "authorized"].includes(novo)) throw new Error("id e status (paused|authorized) obrigatórios");
+      const put = await fetch(`https://api.mercadopago.com/preapproval/${id}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${mpToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: novo }),
+      });
+      const putTxt = await put.text();
+      const g = await fetch(`https://api.mercadopago.com/preapproval/${id}`, { headers: { Authorization: `Bearer ${mpToken}` } });
+      const pa = await g.json();
+      return new Response(JSON.stringify({
+        id, pedido: novo, status_atual: pa.status, proxima_cobranca: pa.next_payment_date,
+        ok: pa.status === novo, mp_status: put.status, mp_resposta: put.ok ? null : putTxt.slice(0, 400),
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
     // POST: List unresolved payments (recorded but no entitlement linked)
     if (req.method === "POST" && action === "list-unresolved") {
       const { data: rows, error } = await supabase
