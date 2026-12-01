@@ -1,4 +1,9 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { ensureFreshToken } from '../_shared/ml-token.ts';
+// 01/dez: mesma regra e mesma chamada ao ML da tela "Aderir em massa".
+// Antes: em DEAL a parte do vendedor era lida como 0% (o campo só existe em ofertas
+// coparticipadas), então tudo "passava" e ia com deal_price = preço cheio → recusado.
+import { aderirItem, proporAdesao, type Proposta } from '../_shared/ml-promotions.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -109,7 +114,7 @@ Deno.serve(async (req) => {
     // Fetch ML credentials
     const { data: mlAccount } = await supabase
       .from('ml_accounts')
-      .select('id, access_token, ml_user_id, token_expires_at')
+      .select('id, access_token, refresh_token, ml_user_id, token_expires_at')
       .eq('ml_user_id', sellerId)
       .eq('is_active', true)
       .maybeSingle();
@@ -120,27 +125,10 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ ok: true, data: { skipped: true, reason: 'no_ml_account' } }), { headers: corsHeaders });
     }
 
-    let accessToken = mlAccount.access_token;
-
-    // Refresh token if expired
-    if (mlAccount.token_expires_at && new Date(mlAccount.token_expires_at) <= new Date()) {
-      log('Token expired, refreshing');
-      try {
-        const refreshRes = await fetch(`${supabaseUrl}/functions/v1/ml-token-refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${supabaseServiceKey}` },
-          body: JSON.stringify({ account_id: mlAccount.id, seller_id: mlAccount.ml_user_id }),
-        });
-        if (refreshRes.ok) {
-          const refreshData = await refreshRes.json();
-          if (refreshData.access_token) {
-            accessToken = refreshData.access_token;
-            log('Token refreshed');
-          }
-        }
-      } catch (err) {
-        log('Token refresh failed', String(err));
-      }
+    const accessToken = await ensureFreshToken(supabase, mlAccount as any, '[promotion-agent-run]');
+    if (!accessToken) {
+      await insertLog(supabase, workspaceId, sellerId, runId, triggeredBy, 0, 0, 0, 0, { reason: 'token_expired' });
+      return new Response(JSON.stringify({ ok: true, data: { skipped: true, reason: 'token_expired' } }), { headers: corsHeaders });
     }
 
     // Fetch candidates
@@ -178,8 +166,17 @@ Deno.serve(async (req) => {
       promoMap.set(p.promotion_id, p as PromotionInfo);
     }
 
+    // estoque disponível (relâmpago reserva unidades)
+    const disponivel = new Map<string, number>();
+    {
+      const { data: est } = await supabase.from('meli_listings_cache')
+        .select('item_id, available_quantity').eq('seller_id', sellerId)
+        .in('item_id', [...new Set(candidates.map(c => c.item_id))]);
+      for (const e of est || []) disponivel.set(e.item_id, Math.max(disponivel.get(e.item_id) ?? 0, Number(e.available_quantity) || 0));
+    }
+
     // Evaluate each candidate
-    const approved: { candidate: CandidateItem; promo: PromotionInfo }[] = [];
+    const approved: { candidate: CandidateItem; promo: PromotionInfo; prop: Proposta }[] = [];
     const skipped: { item_id: string; reason: string }[] = [];
 
     for (const cand of candidates as CandidateItem[]) {
@@ -190,14 +187,14 @@ Deno.serve(async (req) => {
       }
 
       const raw = cand.raw_item_data || {};
-      const sellerPct = (raw.seller_percentage as number) || 0;
-      const meliPct = (raw.meli_percentage as number) || 0;
-
-      // Rule 1: Seller discount cap
-      if (sellerPct > config.max_seller_discount) {
-        skipped.push({ item_id: cand.item_id, reason: `seller_pct_${sellerPct}_exceeds_max_${config.max_seller_discount}` });
+      // Rule 1: regra única "até X% por conta do vendedor" (calcula o preço certo por tipo)
+      const prop = proporAdesao(raw, promo.promotion_type, Number(config.max_seller_discount) || 0, disponivel.get(cand.item_id) ?? null);
+      if (!prop.elegivel) {
+        skipped.push({ item_id: cand.item_id, reason: prop.motivo || 'inelegivel' });
         continue;
       }
+      const sellerPct = prop.desconto_pct || 0;
+      const meliPct = prop.meli_pct || 0;
 
       // Rule 2: Min total discount
       if (config.min_total_discount !== null && (sellerPct + meliPct) < config.min_total_discount) {
@@ -239,19 +236,21 @@ Deno.serve(async (req) => {
         }
       }
 
-      approved.push({ candidate: cand, promo });
+      approved.push({ candidate: cand, promo, prop });
     }
 
     log('Evaluation complete', { approved: approved.length, skipped: skipped.length });
 
     // Non-manual runs: suggest only, never adhere automatically
     if (triggeredBy !== 'manual') {
-      const suggested = approved.map(({ candidate, promo }) => ({
+      const suggested = approved.map(({ candidate, promo, prop }) => ({
         item_id: candidate.item_id,
         promotion_id: promo.promotion_id,
         promotion_name: promo.promotion_name,
         promotion_type: promo.promotion_type,
-        promo_price: candidate.promo_price,
+        promo_price: prop.preco_promo,
+        desconto_pct: prop.desconto_pct,
+        meli_pct: prop.meli_pct,
         original_price: candidate.original_price,
       }));
 
@@ -301,35 +300,19 @@ Deno.serve(async (req) => {
     let failed = 0;
     const results: { item_id: string; promotion_id: string; success: boolean; error?: string }[] = [];
 
-    for (const { candidate, promo } of approved) {
+    for (const { candidate, promo, prop } of approved) {
       try {
-        const raw = candidate.raw_item_data || {};
-        const offerId = raw.offer_id as string | undefined;
-        const price = candidate.promo_price || candidate.original_price || undefined;
-
-        const res = await callMeliApi({
-          action: 'adhere',
-          promotionType: promo.promotion_type,
-          promotionId: promo.promotion_id,
-          itemId: candidate.item_id,
-          sellerId: mlAccount.ml_user_id,
-          accessToken,
-          price: price ?? undefined,
-          offerId,
+        const r = await aderirItem(accessToken, {
+          item_id: candidate.item_id,
+          promotion_id: promo.promotion_id,
+          promotion_type: promo.promotion_type,
+          preco_promo: prop.preco_promo,
+          offer_id: prop.offer_id,
+          stock: prop.stock,
         });
-
-        const status = res.status;
-        let resBody: Record<string, unknown> | null = null;
-        try {
-          const text = await res.text();
-          if (text) resBody = JSON.parse(text);
-        } catch { /* ignore */ }
-
-        if (status >= 200 && status < 300) {
+        if (r.ok) {
           adhered++;
           results.push({ item_id: candidate.item_id, promotion_id: promo.promotion_id, success: true });
-
-          // Update item status
           await supabase
             .from('promotion_items_snapshots')
             .update({ item_status: 'started', updated_at: new Date().toISOString() })
@@ -338,8 +321,7 @@ Deno.serve(async (req) => {
             .eq('item_id', candidate.item_id);
         } else {
           failed++;
-          const errMsg = (resBody?.message || resBody?.error || `HTTP ${status}`) as string;
-          results.push({ item_id: candidate.item_id, promotion_id: promo.promotion_id, success: false, error: errMsg });
+          results.push({ item_id: candidate.item_id, promotion_id: promo.promotion_id, success: false, error: r.mensagem ?? `HTTP ${r.status}` });
         }
       } catch (err) {
         failed++;
@@ -423,41 +405,3 @@ async function insertLog(
   if (error) console.error('[promotion-agent-run] Failed to insert log:', error);
 }
 
-// Reuse same ML API call logic from promotions-action
-interface MeliApiParams {
-  action: 'adhere';
-  promotionType: string;
-  promotionId: string;
-  itemId: string;
-  sellerId: string;
-  accessToken: string;
-  price?: number;
-  offerId?: string;
-}
-
-async function callMeliApi(params: MeliApiParams): Promise<Response> {
-  const { promotionType, promotionId, itemId, sellerId, accessToken, price, offerId } = params;
-  const baseUrl = 'https://api.mercadolibre.com/seller-promotions';
-
-  if (promotionType === 'SMART' || promotionType === 'PRICE_MATCHING') {
-    const url = `${baseUrl}/items/${itemId}?app_version=v2`;
-    const body: Record<string, unknown> = { promotion_id: promotionId, promotion_type: promotionType };
-    if (offerId) body.offer_id = offerId;
-    if (price) body.price = price;
-    return fetch(url, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  }
-
-  // DEAL and other types
-  const url = `${baseUrl}/items/${itemId}?user_id=${sellerId}&app_version=v2`;
-  const body: Record<string, unknown> = { promotion_id: promotionId, promotion_type: promotionType };
-  if (price) body.deal_price = price;
-  return fetch(url, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'Accept': 'application/json' },
-    body: JSON.stringify(body),
-  });
-}

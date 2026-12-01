@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { fetchAllRows } from '../_shared/fetch-all-rows.ts';
 import { ensureFreshToken } from '../_shared/ml-token.ts';
+import { listarItensPromocao } from '../_shared/ml-promotions.ts';
 
 declare const EdgeRuntime: {
   waitUntil(promise: Promise<unknown>): void;
@@ -318,12 +319,11 @@ Deno.serve(async (req) => {
     for (let pi = 0; pi < promotions.length; pi += ITEMS_CONCURRENCY) {
       const slice = promotions.slice(pi, pi + ITEMS_CONCURRENCY);
       await Promise.all(slice.map(async (promo) => {
-        const itemsUrl = `https://api.mercadolibre.com/seller-promotions/promotions/${promo.id}/items?promotion_type=${encodeURIComponent(promo.type)}&app_version=v2&seller_id=${mlAccount.ml_user_id}`;
-        const { data: itemsData, error: itemsError } = await safeFetchJson<{
-          results?: Record<string, unknown>[];
-        }>(itemsUrl, { headers: mlHeaders }, `ML-Items-${promo.id}`);
-
-        if (itemsError) {
+        // 01/dez: TODAS as páginas (searchAfter). Antes só vinha a 1ª página (50 itens).
+        let itemsData: { results: Record<string, unknown>[] } | null = null;
+        try {
+          itemsData = { results: await listarItensPromocao(accessToken, mlAccount.ml_user_id, promo, null) };
+        } catch (itemsError) {
           console.warn(`${logPrefix} Failed to fetch items for promo ${promo.id}:`, itemsError);
           return;
         }

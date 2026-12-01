@@ -73,6 +73,8 @@ import { PromotionAgentBot } from '@/components/promotions/PromotionAgentBot';
 import { PromotionAgentConfig } from '@/components/promotions/PromotionAgentConfig';
 import { useAgentConfig } from '@/hooks/usePromotionAgent';
 import { EconomyModeBanner } from '@/components/shared/EconomyModeBanner';
+// 01/dez: adesão em massa nas contas do usuário com lucro esperado por anúncio
+import { PromocoesEmMassa } from '@/components/promotions/PromocoesEmMassa';
 
 export default function Promocoes() {
   const navigate = useNavigate();
@@ -525,6 +527,9 @@ export default function Promocoes() {
             </Button>
           </div>
         </div>
+
+        {/* Aderir em massa (todas as contas, lido ao vivo no ML) */}
+        <PromocoesEmMassa />
 
         {/* Sync Error Alert */}
         {syncError && (

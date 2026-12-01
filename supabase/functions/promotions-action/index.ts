@@ -1,6 +1,8 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { auditLog } from '../_shared/audit-log.ts';
 import { ensureFreshToken } from '../_shared/ml-token.ts';
+// 01/dez: adesão/remoção usam as regras compartilhadas (corpo certo por tipo, retry 429).
+import { TIPOS_PRECO, aderirItem, removerItem } from '../_shared/ml-promotions.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -130,10 +132,21 @@ Deno.serve(async (req) => {
 
     console.log(`[promotions-action] ${action} ${items.length} items for promo ${promotion_id} (type: ${promotion_type})`);
 
+    // 01/dez: confere se a conta pertence a quem chama (antes bastava mandar o seller_id).
+    const authHeader = req.headers.get('Authorization') ?? '';
+    const doUsuario = createClient(supabaseUrl, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: authHeader } } });
+    const { data: acessiveis } = await doUsuario.rpc('get_accessible_ml_accounts');
+    if (!((acessiveis ?? []) as { ml_user_id: string }[]).some((c) => String(c.ml_user_id) === String(seller_id))) {
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'Sem permissão para esta conta' } }),
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
     // Fetch ML account credentials
     const { data: mlAccount, error: mlError } = await supabase
       .from('ml_accounts')
-      .select('id, access_token, ml_user_id')
+      .select('id, access_token, refresh_token, ml_user_id, token_expires_at')
       .eq('ml_user_id', seller_id)
       .eq('is_active', true)
       .maybeSingle();
@@ -146,15 +159,21 @@ Deno.serve(async (req) => {
       );
     }
 
-    const accessToken = (mlAccount as { access_token: string }).access_token;
-    const mlUserId = (mlAccount as { ml_user_id: string }).ml_user_id;
+    // 01/dez: token renovado quando vencido (antes usava o access_token cru e dava 401).
+    const accessToken = await ensureFreshToken(supabase, mlAccount as any, '[promotions-action]');
+    if (!accessToken) {
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: 'TOKEN_EXPIRED', message: 'Token do ML expirado. Reconecte a conta.' } }),
+        { status: 401, headers: corsHeaders }
+      );
+    }
 
     // Pre-fetch offer_ids from DB for items that don't have one (SMART/PRICE_MATCHING)
-    const needsOfferId = (promotion_type === 'SMART' || promotion_type === 'PRICE_MATCHING') && action === 'adhere';
-    let offerIdMap: Map<string, string> = new Map();
-
-    if (needsOfferId) {
-      const itemsWithoutOfferId = items.filter(i => !i.offer_id).map(i => i.item_id);
+    // offer_id (ofertas prontas) e faixa de estoque (relâmpago) vêm do snapshot sincronizado
+    const offerIdMap: Map<string, string> = new Map();
+    const rawMap: Map<string, Record<string, any>> = new Map();
+    {
+      const itemsWithoutOfferId = items.map(i => i.item_id);
       if (itemsWithoutOfferId.length > 0) {
         const { data: rawRows } = await supabase
           .from('promotion_items_snapshots')
@@ -165,8 +184,9 @@ Deno.serve(async (req) => {
 
         if (rawRows) {
           for (const row of rawRows) {
-            const raw = row.raw_item_data as Record<string, unknown> | null;
-            const oid = raw?.offer_id as string | undefined;
+            const raw = row.raw_item_data as Record<string, any> | null;
+            if (raw) rawMap.set(row.item_id, raw);
+            const oid = (raw?.offer_id ?? raw?.ref_id) as string | undefined;
             if (oid) {
               offerIdMap.set(row.item_id, oid);
             }
@@ -181,33 +201,31 @@ Deno.serve(async (req) => {
 
     for (const item of items) {
       try {
-        const response = await callMeliApi({
-          action,
-          promotionType: promotion_type,
-          promotionId: promotion_id,
-          itemId: item.item_id,
-          sellerId: mlUserId,
-          accessToken,
-          price: item.price,
-          offerId: item.offer_id || offerIdMap.get(item.item_id),
-        });
-
-        const status = response.status;
-        let responseBody: Record<string, unknown> | null = null;
-        try {
-          const text = await response.text();
-          if (text) responseBody = JSON.parse(text);
-        } catch { /* ignore */ }
-
-        if (status >= 200 && status < 300) {
+        const raw = rawMap.get(item.item_id) ?? {};
+        const original = Number(raw.original_price) || null;
+        const pedido = {
+          item_id: item.item_id,
+          promotion_id: promotion_id!,
+          promotion_type: promotion_type!,
+          preco_promo: item.price ?? null,
+          offer_id: item.offer_id || offerIdMap.get(item.item_id) || null,
+          // relâmpago: reserva o mínimo pedido pelo ML
+          stock: promotion_type === 'LIGHTNING' ? (Number(raw.stock?.min) || 1) : null,
+        };
+        // 01/dez: preço igual ao original = 0% de desconto → o ML recusa ("price is not credible").
+        if (action === 'adhere' && TIPOS_PRECO.has(promotion_type!) && original && (!pedido.preco_promo || pedido.preco_promo >= original)) {
+          results.push({ item_id: item.item_id, success: false, error: 'Informe um preço com desconto (menor que o original)' });
+          failedCount++;
+          continue;
+        }
+        const r = action === 'adhere' ? await aderirItem(accessToken, pedido) : await removerItem(accessToken, pedido);
+        if (r.ok) {
           results.push({ item_id: item.item_id, success: true });
           successCount++;
-          console.log(`[promotions-action] ${action} OK for item ${item.item_id}`);
         } else {
-          const errorMsg = responseBody?.message || responseBody?.error || `HTTP ${status}`;
-          results.push({ item_id: item.item_id, success: false, error: String(errorMsg) });
+          results.push({ item_id: item.item_id, success: false, error: r.mensagem ?? `HTTP ${r.status}` });
           failedCount++;
-          console.warn(`[promotions-action] ${action} FAILED for item ${item.item_id}: ${errorMsg}`, JSON.stringify(responseBody));
+          console.warn(`[promotions-action] ${action} FAILED for item ${item.item_id}: ${r.mensagem}`);
         }
       } catch (err) {
         results.push({ item_id: item.item_id, success: false, error: String(err) });
@@ -274,80 +292,3 @@ Deno.serve(async (req) => {
   }
 });
 
-// ===== Helper: Build and execute the correct ML API call =====
-interface MeliApiParams {
-  action: 'adhere' | 'remove';
-  promotionType: string;
-  promotionId: string;
-  itemId: string;
-  sellerId: string;
-  accessToken: string;
-  price?: number;
-  offerId?: string;
-}
-
-async function callMeliApi(params: MeliApiParams): Promise<Response> {
-  const { action, promotionType, promotionId, itemId, sellerId, accessToken, price, offerId } = params;
-  const baseUrl = 'https://api.mercadolibre.com/seller-promotions';
-
-  if (action === 'remove') {
-    // DELETE: same endpoint for all types
-    const url = `${baseUrl}/items/${itemId}?app_version=v2`;
-    return fetch(url, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify({
-        promotion_id: promotionId,
-        promotion_type: promotionType,
-      }),
-    });
-  }
-
-  // ADHERE
-  if (promotionType === 'SMART' || promotionType === 'PRICE_MATCHING') {
-    // SMART / PRICE_MATCHING: POST /seller-promotions/items/{item_id}?app_version=v2
-    const url = `${baseUrl}/items/${itemId}?app_version=v2`;
-    const body: Record<string, unknown> = {
-      promotion_id: promotionId,
-      promotion_type: promotionType,
-    };
-    if (offerId) body.offer_id = offerId;
-    if (price) body.price = price;
-
-    console.log(`[promotions-action] SMART adhere URL: ${url}, body:`, JSON.stringify(body));
-
-    return fetch(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-  }
-
-  // DEAL and other types: POST /seller-promotions/items/{item_id}?user_id={seller_id}&app_version=v2
-  const url = `${baseUrl}/items/${itemId}?user_id=${sellerId}&app_version=v2`;
-  const body: Record<string, unknown> = {
-    promotion_id: promotionId,
-    promotion_type: promotionType,
-  };
-  if (price) body.deal_price = price;
-
-  console.log(`[promotions-action] DEAL adhere URL: ${url}, body:`, JSON.stringify(body));
-
-  return fetch(url, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-}
