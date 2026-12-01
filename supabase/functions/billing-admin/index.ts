@@ -289,6 +289,94 @@ serve(async (req) => {
       );
     }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // 01/dez/2026 — Auditoria de frequência das assinaturas no Mercado Pago.
+    // Até 23/11 o billing-checkout criava TODA assinatura com frequency = 1
+    // (mensal). Trimestral (R$ 120) e semestral (R$ 216) passaram a ser
+    // cobradas todo mês. O código foi corrigido, mas as assinaturas antigas
+    // continuam mensais no MP. Estas ações listam e corrigem.
+    // ─────────────────────────────────────────────────────────────────────────
+    const mpToken = Deno.env.get("MERCADOPAGO_ACCESS_TOKEN") || "";
+    const freqEsperada = async (externalRef: string | null) => {
+      const offerCode = String(externalRef || "").split(":")[1] || "";
+      if (!offerCode) return { offerCode, esperado: null as number | null };
+      const { data } = await supabase.from("plan_offers").select("period_months, billing_mode")
+        .eq("offer_code", offerCode).eq("billing_mode", "recurring").limit(1).maybeSingle();
+      const meses = Number(data?.period_months) || null;
+      // anual recorrente é cobrado mensalmente ×12 (regra do checkout)
+      return { offerCode, esperado: meses === 12 ? 1 : meses };
+    };
+    const mascarar = (e: string | null) => (e ? e.replace(/^(.{2}).*(@.*)$/, "$1***$2") : null);
+
+    // POST: lista assinaturas ativas/pausadas no MP e marca as com frequência errada
+    if (req.method === "POST" && action === "mp-preapprovals-audit") {
+      if (!mpToken) throw new Error("MERCADOPAGO_ACCESS_TOKEN ausente");
+      const lista: any[] = [];
+      for (const status of ["authorized", "paused"]) {
+        for (let offset = 0; offset < 2000; offset += 100) {
+          const r = await fetch(`https://api.mercadopago.com/preapproval/search?status=${status}&limit=100&offset=${offset}`,
+            { headers: { Authorization: `Bearer ${mpToken}` } });
+          if (!r.ok) throw new Error(`MP search HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+          const j = await r.json();
+          const res = j.results || [];
+          lista.push(...res);
+          if (res.length < 100) break;
+        }
+      }
+      const out = [];
+      for (const pa of lista) {
+        const { offerCode, esperado } = await freqEsperada(pa.external_reference);
+        const freq = Number(pa.auto_recurring?.frequency) || null;
+        out.push({
+          id: pa.id, status: pa.status, reason: pa.reason, offer_code: offerCode,
+          tenant_id: String(pa.external_reference || "").split(":")[2] || null,
+          payer_email: mascarar(pa.payer_email),
+          valor: pa.auto_recurring?.transaction_amount, frequencia: freq,
+          tipo_frequencia: pa.auto_recurring?.frequency_type, esperado,
+          errado: esperado != null && freq != null && freq !== esperado,
+          proxima_cobranca: pa.next_payment_date, criado: pa.date_created,
+          cobradas: pa.summarized?.charged_quantity ?? null,
+        });
+      }
+      return new Response(JSON.stringify({ total: out.length, errados: out.filter((o) => o.errado).length, assinaturas: out }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // POST: corrige a frequência de UMA assinatura no MP ({id, dry_run?})
+    if (req.method === "POST" && action === "mp-preapproval-fix-frequency") {
+      if (!mpToken) throw new Error("MERCADOPAGO_ACCESS_TOKEN ausente");
+      const id = String(body?.id || "");
+      if (!id) throw new Error("id obrigatório");
+      const g = await fetch(`https://api.mercadopago.com/preapproval/${id}`, { headers: { Authorization: `Bearer ${mpToken}` } });
+      const pa = await g.json();
+      if (!g.ok) throw new Error(`MP HTTP ${g.status}`);
+      const { offerCode, esperado } = await freqEsperada(pa.external_reference);
+      if (!esperado) throw new Error(`Oferta desconhecida (${offerCode})`);
+      const antes = { frequencia: pa.auto_recurring?.frequency, proxima: pa.next_payment_date };
+      if (body?.dry_run || Number(antes.frequencia) === esperado) {
+        return new Response(JSON.stringify({ id, offer_code: offerCode, antes, esperado, alterado: false }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      const put = await fetch(`https://api.mercadopago.com/preapproval/${id}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${mpToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          auto_recurring: {
+            frequency: esperado, frequency_type: "months",
+            transaction_amount: pa.auto_recurring?.transaction_amount, currency_id: pa.auto_recurring?.currency_id || "BRL",
+          },
+        }),
+      });
+      const putTxt = await put.text();
+      const g2 = await fetch(`https://api.mercadopago.com/preapproval/${id}`, { headers: { Authorization: `Bearer ${mpToken}` } });
+      const pa2 = await g2.json();
+      const depois = { frequencia: pa2.auto_recurring?.frequency, proxima: pa2.next_payment_date };
+      return new Response(JSON.stringify({
+        id, offer_code: offerCode, antes, esperado, depois,
+        alterado: Number(depois.frequencia) === esperado, mp_status: put.status, mp_resposta: put.ok ? null : putTxt.slice(0, 400),
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
     // POST: List unresolved payments (recorded but no entitlement linked)
     if (req.method === "POST" && action === "list-unresolved") {
       const { data: rows, error } = await supabase
