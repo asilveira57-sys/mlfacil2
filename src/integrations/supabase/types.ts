@@ -14577,6 +14577,7 @@ export type Database = {
         Row: {
           accept_unknown_type: boolean
           accepted_types: string[]
+          adesao_automatica: boolean
           allow_when_margin_unknown: boolean
           created_at: string
           exclude_items: string[]
@@ -14598,6 +14599,7 @@ export type Database = {
         Insert: {
           accept_unknown_type?: boolean
           accepted_types?: string[]
+          adesao_automatica?: boolean
           allow_when_margin_unknown?: boolean
           created_at?: string
           exclude_items?: string[]
@@ -14618,6 +14620,7 @@ export type Database = {
         Update: {
           accept_unknown_type?: boolean
           accepted_types?: string[]
+          adesao_automatica?: boolean
           allow_when_margin_unknown?: boolean
           created_at?: string
           exclude_items?: string[]
@@ -23570,6 +23573,7 @@ export type Database = {
         Args: { p_itens: Json; p_seller: string }
         Returns: Json
       }
+      promo_robo_disparar: { Args: Record<PropertyKey, never>; Returns: Json }
       radiografia_diagnostico: {
         Args: { p_seller: string }
         Returns: {
