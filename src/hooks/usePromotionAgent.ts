@@ -19,6 +19,8 @@ export interface AgentConfig {
   min_stock: number;
   min_margin: number | null;
   allow_when_margin_unknown: boolean;
+  /** 02/dez: true = o Ollie adere sozinho na execução da madrugada (03h). */
+  adesao_automatica?: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -51,6 +53,7 @@ const DEFAULT_CONFIG: Omit<AgentConfig, 'workspace_id' | 'seller_id'> = {
   min_stock: 0,
   min_margin: null,
   allow_when_margin_unknown: false,
+  adesao_automatica: false,
 };
 
 export function useAgentConfig(workspaceId: string | null, sellerId: string | null) {
@@ -103,6 +106,7 @@ export function useUpsertAgentConfig() {
             min_stock: config.min_stock,
             min_margin: config.min_margin,
             allow_when_margin_unknown: config.allow_when_margin_unknown,
+            adesao_automatica: config.adesao_automatica ?? false,
           } as any)
           .eq('id', existing.id);
         if (error) throw error;
@@ -125,6 +129,7 @@ export function useUpsertAgentConfig() {
             min_stock: config.min_stock,
             min_margin: config.min_margin,
             allow_when_margin_unknown: config.allow_when_margin_unknown,
+            adesao_automatica: config.adesao_automatica ?? false,
           } as any);
         if (error) throw error;
       }

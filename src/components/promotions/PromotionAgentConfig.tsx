@@ -264,7 +264,7 @@ export function PromotionAgentConfig({ open, onOpenChange, workspaceId, sellerId
                       <div>
                         <Label className="text-sm font-medium">Ativar Agente</Label>
                         <p className="text-[11px] text-muted-foreground mt-0.5">
-                          Sugere adesões para você confirmar
+                          Procura campanhas dentro das suas regras
                         </p>
                       </div>
                       <Switch checked={isEnabled} onCheckedChange={v => updateField('is_enabled', v)} />
@@ -275,7 +275,19 @@ export function PromotionAgentConfig({ open, onOpenChange, workspaceId, sellerId
                           {triggerRun.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Play className="h-3.5 w-3.5 mr-1.5" />}
                           Executar agora
                         </Button>
-                        <p className="text-[10px] text-muted-foreground">O Ollie executa automaticamente após cada sincronização de promoções.</p>
+                        <p className="text-[10px] text-muted-foreground">Executar agora lê as campanhas ao vivo no ML e adere ao que passar nas regras.</p>
+                      </div>
+                    )}
+                    {/* 02/dez: execução noturna. Desligada = de madrugada o Ollie só registra sugestões. */}
+                    {isEnabled && (
+                      <div className="flex items-center justify-between rounded-md border p-2.5">
+                        <div>
+                          <Label className="text-sm font-medium">Aderir sozinho de madrugada</Label>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Todo dia às 03h o Ollie procura campanhas e adere dentro das regras. Nunca entra com lucro esperado negativo.
+                          </p>
+                        </div>
+                        <Switch checked={local.adesao_automatica ?? false} onCheckedChange={v => updateField('adesao_automatica', v)} />
                       </div>
                     )}
                   </div>
@@ -410,7 +422,14 @@ export function PromotionAgentConfig({ open, onOpenChange, workspaceId, sellerId
                   {/* Tipos de Campanha */}
                   <div className="space-y-3">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Tipos de Campanha</h3>
-                    {['SMART', 'DEAL', 'PRICE_MATCHING'].map(type => (
+                    {/* 02/dez: todos os tipos que o Ollie sabe aderir (nomes amigáveis) */}
+                    {([
+                      ['DEAL', 'Campanha tradicional'], ['LIGHTNING', 'Oferta relâmpago'], ['DOD', 'Oferta do dia'],
+                      ['SELLER_CAMPAIGN', 'Campanha do vendedor'], ['SMART', 'Coparticipação automática'],
+                      ['MARKETPLACE_CAMPAIGN', 'Campanha coparticipada'], ['PRICE_MATCHING', 'Preço competitivo'],
+                      ['PRICE_MATCHING_MELI_ALL', 'Preço competitivo (ML)'], ['UNHEALTHY_STOCK', 'Liquidação Full'],
+                      ['PRE_NEGOTIATED', 'Desconto pré-acordado'],
+                    ] as const).map(([type, nome]) => (
                       <div key={type} className="flex items-center gap-2">
                         <Checkbox
                           id={`type-${type}`}
@@ -420,7 +439,7 @@ export function PromotionAgentConfig({ open, onOpenChange, workspaceId, sellerId
                             updateField('accepted_types', checked ? [...current, type] : current.filter(t => t !== type));
                           }}
                         />
-                        <Label htmlFor={`type-${type}`} className="text-xs">{type}</Label>
+                        <Label htmlFor={`type-${type}`} className="text-xs">{nome}</Label>
                       </div>
                     ))}
                     <div className="flex items-center gap-2">
